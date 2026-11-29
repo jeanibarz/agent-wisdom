@@ -8,8 +8,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  closeSync, constants as fsConstants, fstatSync, ftruncateSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
-  realpathSync, rmdirSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync, writeSync,
+  closeSync, constants as fsConstants, fstatSync, ftruncateSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
+  realpathSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -600,8 +600,12 @@ export function renderMermaid(g: Graph): string {
   return lines.join('\n');
 }
 
-/** An open log file: its descriptor, its size when opened, and whether this open created it. */
-interface OpenLog { fd: number; size: number; created: boolean }
+/**
+ * An open log file: its append descriptor, its size when opened, and whether this open created it.
+ * With `rollback` asked for, also `undoFd`: a second descriptor on the same file, for writing and not
+ * for appending, that the rollback truncates through (an append-only handle cannot be truncated on Windows).
+ */
+interface OpenLog { fd: number; size: number; created: boolean; undoFd?: number }
 
 const linked = (path: string) => Object.assign(new Error(`${path} is not a regular file with a single name (it is linked elsewhere)`), { code: 'ELINKED' });
 
@@ -615,8 +619,12 @@ const linked = (path: string) => Object.assign(new Error(`${path} is not a regul
  * with lstat before the open, and after it the path must still name the opened
  * file and not be a link, so a symlink put in place between the check and the
  * open is refused too. The checks run before anything is written.
+ * With `rollback`, a second descriptor is opened on the file (write-only, no
+ * `O_APPEND`, no `O_CREAT`, `O_NOFOLLOW` where there is one) and must be the
+ * same file as the first (device and inode), so the caller can undo its append
+ * through a handle that is the log itself, never through the path.
  */
-function openLog(path: string): OpenLog {
+function openLog(path: string, rollback = false): OpenLog {
   const noFollow = fsConstants.O_NOFOLLOW;
   const flags = fsConstants.O_WRONLY | fsConstants.O_APPEND | (noFollow ?? 0);
   let exists = true;
@@ -627,12 +635,23 @@ function openLog(path: string): OpenLog {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     exists = false;
   }
-  // A new log is created with O_EXCL, which never follows a link, so not even a link planted after the check
-  // gets its target created. Every other open is without O_CREAT: it can never create a file.
+  // A new log never gets its target created through a link planted after the check. Where there is O_NOFOLLOW,
+  // O_EXCL is enough. On Windows an exclusive create goes through a dangling symlink and creates its target
+  // (measured on NTFS), so there the file is created under a random name beside the log and published with a
+  // hard link, which fails if the name exists, a link included, and never follows one. Every other open is
+  // without O_CREAT: it can never create a file.
   let fd: number | undefined;
   let created = false;
   if (!exists) {
-    try { fd = openSync(path, flags | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644); created = true; } catch (e) {
+    try {
+      if (noFollow !== undefined) fd = openSync(path, flags | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644);
+      else {
+        const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+        const held = openSync(tmp, flags | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644);
+        try { linkSync(tmp, path); fd = held; } catch (e) { closeSync(held); throw e; } finally { try { unlinkSync(tmp); } catch { /* gone */ } }
+      }
+      created = true;
+    } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; // it appeared meanwhile: open it as it is, below
     }
   }
@@ -644,7 +663,14 @@ function openLog(path: string): OpenLog {
       const now = lstatSync(path); // the path must still name the file that was opened, and not through a link
       if (now.isSymbolicLink() || now.dev !== st.dev || now.ino !== st.ino) throw linked(path);
     }
-    return { fd, size: st.size, created };
+    if (!rollback) return { fd, size: st.size, created };
+    // Whatever the path names now, the second handle must be the file the first one is: else it is refused.
+    const undoFd = openSync(path, fsConstants.O_WRONLY | (noFollow ?? 0));
+    try {
+      const again = fstatSync(undoFd);
+      if (!again.isFile() || again.dev !== st.dev || again.ino !== st.ino) throw linked(path);
+    } catch (e) { closeSync(undoFd); throw e; }
+    return { fd, size: st.size, created, undoFd };
   } catch (e) { closeSync(fd); throw e; }
 }
 
@@ -1148,7 +1174,7 @@ export function applyEntry(dir: string, entry: Buffer, approval: unknown, opts: 
         try { writeSync(fd, entry); fsyncSync(fd); } finally { closeSync(fd); }
         // 2. The approval line, flushed. A write never happens without it: if it fails, the temp is dropped.
         const line = { ts: (opts.now ?? (() => new Date()))().toISOString(), id, layer, file, sha256: result.sha256, previous_sha256: result.previous_sha256, approval };
-        opened = openLog(log);
+        opened = openLog(log, true);
         appended = true; // from here a failure must take the line back out
         writeSync(opened.fd, JSON.stringify(line) + '\n');
         fsyncSync(opened.fd);
@@ -1158,18 +1184,18 @@ export function applyEntry(dir: string, entry: Buffer, approval: unknown, opts: 
       } catch (e) {
         try { unlinkSync(tmp); } catch { /* not created */ }
         if (opened && appended) {
-          // Undo on the file that got the line, never on something a link or a replaced path points at.
-          const fd = opened.fd;
+          // Undo on the file that got the line, never on something a link or a replaced path points at: through
+          // the second descriptor, which is that file whatever the path names by now. Nothing is truncated by path.
+          const fd = opened.undoFd!;
           const pathIsTheLog = () => { try { const st = fstatSync(fd); const now = lstatSync(log); return !now.isSymbolicLink() && now.dev === st.dev && now.ino === st.ino; } catch { return false; } };
-          try { ftruncateSync(fd, opened.size); fsyncSync(fd); } catch {
-            // An append-only handle may not truncate (Windows opens O_APPEND without write-data access): by path, while it is the same file.
-            try { if (pathIsTheLog()) truncateSync(log, opened.size); } catch { /* best effort */ }
-          }
+          try { ftruncateSync(fd, opened.size); fsyncSync(fd); } catch { /* best effort */ }
           if (opened.created) { try { if (pathIsTheLog()) unlinkSync(log); } catch { /* best effort */ } }
         }
         return refuse('io', `the write failed and nothing was applied: ${(e as Error).message}`);
       } finally {
-        if (opened) { try { closeSync(opened.fd); } catch { /* already closed */ } }
+        if (opened) {
+          for (const h of [opened.fd, opened.undoFd]) if (h !== undefined) { try { closeSync(h); } catch { /* already closed */ } }
+        }
       }
       touch(); // git may be slow: restart the lock's age so no waiter steals it mid-commit
       return { ...result, git: gitCommit(dir, [file, APPROVAL_LOG], id) };

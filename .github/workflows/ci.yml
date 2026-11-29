@@ -26,6 +26,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         node-version: [18, 20, 22, 24]
+        include:
+          # A real Windows filesystem, which neither Linux nor macOS can stand in for
+          # (no O_NOFOLLOW, an append-only handle that cannot be truncated, NTFS links).
+          # One Node leg: the Windows-specific code does not depend on the Node version.
+          - os: windows-latest
+            node-version: 22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -53,8 +59,8 @@ jobs:
         if: matrix.node-version != 18
 
       # Machine-readable result for triage: only uploaded when a test leg
-      # failed, and keyed per matrix leg so the six test legs (Node 20/22/24 on both OSes; the
-      # Node 18 leg runs no suite) never collide on one
+      # failed, and keyed per matrix leg so the seven test legs (Node 20/22/24 on Linux and macOS,
+      # Node 22 on Windows; the Node 18 leg runs no suite) never collide on one
       # artifact name. `if-no-files-found: ignore` keeps the step green if a
       # pre-test step failed before junit.xml was written.
       - name: Upload JUnit test results

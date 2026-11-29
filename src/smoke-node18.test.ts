@@ -38,6 +38,17 @@ describe('Node-18 runtime smoke', () => {
     expect(publish).toContain('npm publish');
   });
 
+  test('CI and the release verify both run the full suite on a Windows leg', () => {
+    for (const f of ['.github/workflows/ci.yml', '.github/workflows/release.yml']) {
+      const w = read(f);
+      const matrix = w.slice(w.indexOf('matrix:'), w.indexOf('steps:'));
+      expect(matrix, f).toMatch(/os:\s*\[ubuntu-latest, macos-latest\]/); // the eight Linux and macOS legs stay
+      expect(matrix, f).toMatch(/node-version:\s*\[18, 20, 22, 24\]/);
+      expect(matrix, f).toMatch(/include:\s*\n(\s*#.*\n)*\s*- os: windows-latest\s*\n\s*node-version: 22\b/);
+      expect(w, f).toMatch(/npm test\s*\n\s*if:\s*matrix\.node-version != 18/); // a Node-22 leg runs the suite, not the smoke
+    }
+  });
+
   test('the smoke stays dependency-free (only node: builtins)', () => {
     const imports = [...read('scripts/smoke-node18.mjs').matchAll(/^import\s.*?from\s+'([^']+)'/gm)].map((m) => m[1]);
     expect(imports.length).toBeGreaterThan(0);

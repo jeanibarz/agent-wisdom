@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const win = process.platform === 'win32';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const hook = join(root, 'examples', 'hooks', 'claude-code', 'wisdom-pretooluse.mjs');
 
@@ -70,6 +71,14 @@ describe('examples/hooks/claude-code/wisdom-pretooluse.mjs', () => {
     expect(pointFor('echo commit')).toBeNull();
   });
 
+  it('runs a WISDOM_BIN that is a script with node, so it needs no executable bit', () => {
+    const script = join(store, 'fake-wisdom.js');
+    writeFileSync(script, "process.stdout.write('FAKE-' + process.argv[2] + ' ' + process.argv[3].split(' ')[0]);\n", { mode: 0o644 });
+    const r = runHook(bash('git commit -m "x"', repo), { WISDOM_BIN: script });
+    expect(JSON.parse(r.out).hookSpecificOutput.additionalContext).toContain('FAKE-lookup commit');
+    rmSync(script);
+  });
+
   it('adds nothing, and still exits 0, when the core fingerprint pin refuses the store', () => {
     const r = runHook(bash('git commit -m "change one module"'), { WISDOM_CORE_FINGERPRINT: 'f'.repeat(64) });
     expect(r.code).toBe(0);
@@ -117,11 +126,11 @@ describe('the hook query is built from git state, never from the command', () =>
     try {
       git(['init', '-q', '-b', 'main'], odd);
       writeFileSync(join(odd, 'r\u00e9sum\u00e9-notes.md'), 'x');
-      writeFileSync(join(odd, 'say "hi".txt'), 'x');
+      if (!win) writeFileSync(join(odd, 'say "hi".txt'), 'x'); // a double quote is not allowed in a Windows file name
       git(['add', '.'], odd);
       const { queryFor } = await import(hook);
       const q: string = queryFor('commit', odd);
-      expect(q).toBe('commit r\u00e9sum\u00e9 notes md say hi txt');
+      expect(q).toBe(win ? 'commit r\u00e9sum\u00e9 notes md' : 'commit r\u00e9sum\u00e9 notes md say hi txt');
     } finally { rmSync(odd, { recursive: true, force: true }); }
   });
 

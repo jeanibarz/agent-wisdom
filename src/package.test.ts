@@ -43,7 +43,7 @@ describe('source tree', () => {
 
 describe('npm pack', () => {
   it('ships only dist, examples, README, CHANGELOG, LICENSE and package.json, with no tests or private data', () => {
-    const r = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, encoding: 'utf-8' });
+    const r = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, encoding: 'utf-8', shell: process.platform === 'win32' /* npm is npm.cmd there, which cannot be spawned without a shell */ });
     expect(r.status).toBe(0);
     const files: string[] = JSON.parse(r.stdout)[0].files.map((f: { path: string }) => f.path);
     for (const f of files) expect(f, f).toMatch(/^(dist\/|examples\/|README\.md$|CHANGELOG\.md$|LICENSE$|package\.json$)/);
@@ -51,5 +51,5 @@ describe('npm pack', () => {
     for (const must of ['dist/cli.js', 'dist/wisdom.js', 'dist/wisdom.d.ts', 'examples/store/techniques/w-narrow-test-first.md', 'README.md', 'LICENSE']) {
       expect(files).toContain(must);
     }
-  });
+  }, 60_000); // npm pack is slow on a cold Windows runner
 });

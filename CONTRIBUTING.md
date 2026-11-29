@@ -16,7 +16,7 @@ Keep `docs/requirements.md` in sync with any behavior change — the [pull-reque
 ```
 npm install
 npm run typecheck   # tsc --noEmit over src/ AND the tests + vitest configs — no build output
-npm run build       # tsc, then chmod +x dist/cli.js
+npm run build       # tsc, then make dist/cli.js executable
 npm test            # the full gate: build, then vitest run (every suite)
 npm run test:fast   # inner loop: the in-process suites only (no build, no spawned processes)
 ```
