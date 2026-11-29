@@ -6,7 +6,7 @@ The full schema of a store entry. The authoritative checks are [FR-ENTRY-001..00
 
 ```
 <store>/                 $WISDOM_DIR, else ~/.agent-wisdom
-  core/<id>.md           kind: core        held fixed, served whatever its status, no opposite needed
+  core/<id>.md           kind: core        held fixed, served whatever its status (until superseded), no opposite needed
   values/<id>.md         kind: value       a house preference, weighed against others
   techniques/<id>.md     kind: technique   a testable how-to
   precedents/<id>.md     rulings           "in situation S, A beats B because of cue C"
@@ -58,7 +58,7 @@ Optional prose body: reasoning, an example, a counter-example.
 
 ### Status
 
-Only `active` entries, plus every `core` entry whatever its status, are served by `lookup`. Use `candidate` for a draft and `retired` for an entry that stopped being true: keep the file and its id, so that references to it stay valid.
+Only `active` entries, plus every `core` entry whatever its status, are served by `lookup`, except an entry that a served entry `supersedes` (directly or through a chain). Use `candidate` for a draft and `retired` for an entry that stopped being true: keep the file and its id, so that references to it stay valid.
 
 ### Tags
 

@@ -80,7 +80,7 @@ Entries can link to each other by id: `opposite.entry`, `supersedes` (this entry
 | `wisdom validate [--strict] [--json]` | Checks every entry. Exit 1 on errors; `--strict` makes warnings errors. |
 | `wisdom list [--layer L] [--status S] [--json]` | One line per entry. The claim is cut to 100 characters (`--json` is not). |
 | `wisdom show <id> [--json]` | One entry in full. Exit 1 on an unknown id. |
-| `wisdom lookup "<situation>" [--point P] [--limit N] [--role R] [--task T] [--repo R] [--json] [--no-log]` | Keyword match over active entries and all core entries. At most 3 results, possibly none. Skips entries that fail validation and says so on stderr. |
+| `wisdom lookup "<situation>" [--point P] [--limit N] [--role R] [--task T] [--repo R] [--json] [--no-log]` | Keyword match over active entries and all core entries, less any entry a served entry `supersedes`. At most 3 results, possibly none. Skips entries that fail validation and says so on stderr. |
 | `wisdom graph [--around <id>] [--hops N] [--format mermaid\|json] [--json]` | The links between entries and precedents (opposes, decides, supersedes, distinguishes, dissent) as a Mermaid flowchart or JSON, built in memory from the files. `--around` keeps what is within N links (default 1, at most 3). Exit 1 on an unknown id. |
 
 The store is `$WISDOM_DIR`, else `~/.agent-wisdom`. `lookup` appends one line to `<store>/lookups.jsonl` (task from `--task` or `$WISDOM_TASK`, repo from `--repo` or `$WISDOM_REPO`); it fails open and `--no-log` turns it off. Nothing else is ever written. Exit codes: `0` success (including no match and an empty graph), `1` a validation error or unknown id, `2` a usage error.

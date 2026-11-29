@@ -590,7 +590,8 @@ Usage:
       Print one entry or precedent. Exit 1 if the id is unknown.
   wisdom lookup "<situation>" [--point <trigger>] [--limit N] [--role critic|debate|hook|human]
                 [--task <id>] [--repo <name>] [--json] [--no-log]
-      Deterministic keyword match over active entries plus all core entries.
+      Deterministic keyword match over active entries plus all core entries,
+      less any entry that a served entry supersedes.
       Entries that fail validation are skipped (see wisdom validate).
       Returns at most 3 entries (--limit is clamped to 3), or none.
       --point: commit|pr-create|merge|reply|plan|triage|review|any
