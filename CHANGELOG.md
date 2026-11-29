@@ -9,6 +9,36 @@ versions are listed plainly.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-29
+
+The store gets one approved, audited write path and a locked core. Reads still never change an entry ([DP-6](docs/requirements.md#dp-6)); the only writer is the new `wisdom apply`, which needs an approval record and logs it, and never writes `core/`. A pinned fingerprint of the core makes a hand edit to it visible: every command refuses the store until the pin is updated ([DP-11](docs/requirements.md#dp-11)). There is still no server, no model call and no network call.
+
+### Added
+
+- **`wisdom fingerprint [--layer L] [--json]`** ([FR-FP-001..002](docs/requirements.md#fr-fp-001)): the sha256 of a layer, `core/` by default. It hashes exactly the `.md` files the store reads, sorted by name, with a byte order mark removed and CRLF read as LF, so the same core gives the same value on every OS. The exact input format is documented, and a test reimplements it.
+- **The core pin, `WISDOM_CORE_FINGERPRINT` or `--core-fingerprint <hex>`** ([FR-FP-003..005](docs/requirements.md#fr-fp-003)). When it is set and the core differs, the store is refused:
+  - `lookup` returns no entry (printing what an empty result prints), writes the error on stderr, still exits 0 so a hook never breaks, and logs its line with `refused: "core-fingerprint"`;
+  - `list`, `show`, `validate` and `graph` exit 1, and `apply` is refused.
+  A malformed pin, a core that cannot be read and a missing store are refused too. When the pin is unset nothing changes.
+- **`wisdom apply <entry-file> --approval <approval.json> [--json]`** ([FR-APPLY-001..009](docs/requirements.md#fr-apply-001)), the only command that writes an entry:
+  - **What it writes:** one value or technique entry, new or replacing the same id. The layer comes from the kind and the bytes are written verbatim.
+  - **What it refuses** (exit 1, nothing changed):
+    - anything aimed at the core: `kind: core`, a core id, a `supersedes` naming a core entry, a layer directory that resolves into `core/`, or an `approvals.jsonl` that is a symlink or hard link;
+    - an entry that would add any error or warning to the store under `validate --strict` rules, including the source rules;
+    - an invalid approval record;
+    - a store the core pin refuses.
+  - **The approval record:** `{ approved_by, method: panel|operator|rule, at, evidence: [≥1], probes?, dissent? }`. Unknown keys are refused, and a value entry needs `probes.passed: true`.
+  - **How it writes:** under a lock with stale-lock recovery, ported from agent-notebook. The write is atomic and is never done without its line in the new `<store>/approvals.jsonl`. Each line holds the id, layer, file, the sha256 of the new and previous content, the approval and the time.
+  - **Git:** when the store is a git repository, it commits exactly those two files as `wisdom apply <id>`. The commit fails open: a git error is reported and the write stays.
+  - **No delete:** to retire an entry, apply it with `status: retired`; to replace it, apply a new entry with `supersedes`.
+- **The library exports** `applyEntry`, `approvalErrors`, `fingerprintLayer`, `canonicalBytes` and `coreRefusal`, with their types. `loadStore` takes an optional overlay, used to validate a store before a write.
+
+### Changed
+
+- **The lookup log is never written through a link.** A `lookups.jsonl` that is a symlink or has another hard link is skipped, with a stderr note, because the append would land in the linked file (a core entry, say). The lookup still answers ([FR-LOG-003](docs/requirements.md#fr-log-003)).
+- **DP-6** now reads "Reads never change entries; the only writer is `wisdom apply`, which is audited". **NG-009** now forbids a write without an approval record and any write to the core. NFR-SAFE-001 allows exactly one child process: `git`, run by `apply` without a shell.
+- **[AGENTS.md](AGENTS.md):** agents never edit store files directly; they use `wisdom apply` with an approval they did not write themselves. The `agent-wisdom-write-entry` skill explains how to produce an approval record. [harness-setup.md](docs/harness-setup.md) explains how to pin the core.
+
 ## [0.2.0] - 2026-11-29
 
 Entries can now link to each other by id, `validate` checks those links, and `wisdom graph` draws them. The links live in the files' frontmatter and the graph is built in memory on each call: there is no graph database and no index ([NG-005](docs/requirements.md#ng-005)).

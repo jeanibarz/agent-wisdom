@@ -25,7 +25,7 @@ non-goals, not missing features.
 
 <!--
 Make the case against DP-1 and the Non-goals in docs/requirements.md: why does
-the conditional, deterministic, read-only model need this, rather than it just
+the conditional, deterministic model (reads that never change an entry, one approved write path) need this, rather than it just
 being nice to have?
 -->
 

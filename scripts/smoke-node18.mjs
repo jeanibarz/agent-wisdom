@@ -28,6 +28,7 @@ if (!existsSync(CLI)) {
 }
 
 const WISDOM_DIR = mkdtempSync(join(tmpdir(), 'wisdom-smoke-'));
+const WORK = mkdtempSync(join(tmpdir(), 'wisdom-smoke-work-'));
 let failures = 0;
 
 const ENTRY = `---
@@ -55,7 +56,7 @@ updated: 2026-01-01
 function wisdom(args) {
   try {
     const stdout = execFileSync(process.execPath, [CLI, ...args], {
-      env: { ...process.env, WISDOM_DIR },
+      env: { ...process.env, WISDOM_DIR, WISDOM_CORE_FINGERPRINT: '' },
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -109,8 +110,24 @@ try {
   const logged = wisdom(['lookup', 'narrow test', '--json', '--task', 'smoke']);
   check('lookup --json returns one hit', logged.status === 0 && JSON.parse(logged.out).length === 1, logged.out);
   check('lookup wrote the lookup log', existsSync(join(WISDOM_DIR, 'lookups.jsonl')));
+
+  // The write path and the core pin: the lock waits with Atomics.wait and the hashes use node:crypto.
+  mkdirSync(join(WISDOM_DIR, 'core'));
+  writeFileSync(join(WISDOM_DIR, 'core', 'w-smoke-core.md'), ENTRY.replace('id: w-smoke-narrow-test', 'id: w-smoke-core').replace('kind: technique', 'kind: core').replace('tags: [testing, code-review]', 'tags: [smoke]'));
+  const fp = wisdom(['fingerprint']);
+  const pin = fp.out.trim();
+  check('fingerprint prints a sha256 of core/', fp.status === 0 && /^[0-9a-f]{64}$/.test(pin), fp.out);
+  expectRun('a mismatched pin refuses list', ['list', '--core-fingerprint', 'f'.repeat(64)], ['the store is refused'], 1);
+  expectRun('a mismatched pin makes lookup answer nothing, exit 0', ['lookup', 'narrow test', '--no-log', '--core-fingerprint', 'f'.repeat(64)], ['no matching entry']);
+  writeFileSync(join(WORK, 'entry.md'), ENTRY.replace('id: w-smoke-narrow-test', 'id: w-smoke-applied').replace('tags: [testing, code-review]', 'tags: [applied]'));
+  writeFileSync(join(WORK, 'approval.json'), JSON.stringify({ approved_by: 'smoke-panel', method: 'panel', at: '2026-01-02T03:04:05Z', evidence: ['smoke-review'] }));
+  expectRun('apply writes an approved technique', ['apply', join(WORK, 'entry.md'), '--approval', join(WORK, 'approval.json'), '--core-fingerprint', pin], ['applied w-smoke-applied']);
+  check('apply logged the approval and left no lock', existsSync(join(WISDOM_DIR, 'approvals.jsonl')) && !existsSync(join(WISDOM_DIR, '.wisdom.lock')));
+  writeFileSync(join(WORK, 'core.md'), ENTRY.replace('id: w-smoke-narrow-test', 'id: w-smoke-core-2').replace('kind: technique', 'kind: core'));
+  expectRun('apply refuses a core entry', ['apply', join(WORK, 'core.md'), '--approval', join(WORK, 'approval.json')], ['apply refused (core)'], 1);
 } finally {
   rmSync(WISDOM_DIR, { recursive: true, force: true });
+  rmSync(WORK, { recursive: true, force: true });
 }
 
 if (failures > 0) {

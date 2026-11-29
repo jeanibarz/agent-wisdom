@@ -35,14 +35,14 @@ wisdom --help
 
 ## 3. A store
 
-Either point at an existing store (`export WISDOM_DIR=/path/to/store`) or start one: `mkdir -p ~/.agent-wisdom/techniques` and write a first entry with the `agent-wisdom-write-entry` skill. To just try it, use the synthetic store that ships with the package: `WISDOM_DIR=<package>/examples/store wisdom validate --strict`. Confirm `wisdom validate` exits 0 on their store. Remind them the store is read-only for agents in this version.
+Either point at an existing store (`export WISDOM_DIR=/path/to/store`) or start one: `mkdir -p ~/.agent-wisdom/techniques` and write a first entry with the `agent-wisdom-write-entry` skill. To just try it, use the synthetic store that ships with the package: `WISDOM_DIR=<package>/examples/store wisdom validate --strict`. Confirm `wisdom validate` exits 0 on their store. Remind them that agents never edit the store directly: entries change through `wisdom apply` with an approval record, and the core only by hand. Offer to pin the core: `export WISDOM_CORE_FINGERPRINT=$(wisdom fingerprint)` in the agents' environment (see `docs/harness-setup.md`).
 
 ## 4. Give the agent the instruction (the core — this is what makes it get used)
 
 The required step is putting the "look up at decision points, read applies/fails/cue, say which entry you applied" contract where the harness reads standing instructions. **Never at task start.**
 
 - **Claude Code:** copy **only §1–§5** of this repo's `AGENTS.md` (§6 is the contributor guide for this repository): `sed '/^## 6\. /,$d' <repo>/AGENTS.md > ./AGENTS.md && ln -s AGENTS.md CLAUDE.md` (project), or the same in `~/.claude/`. If a `CLAUDE.md` already exists, append sections 2, 3 and 5 of this repo's `AGENTS.md`; do not replace theirs.
-- **Codex CLI:** append the "Wisdom store (read-only)" block from `docs/harness-setup.md` to `~/.codex/AGENTS.md`.
+- **Codex CLI:** append the "Wisdom store" block from `docs/harness-setup.md` to `~/.codex/AGENTS.md`.
 - **Both:** `ln -s AGENTS.md CLAUDE.md` lets one file serve both.
 - **Critic / reviewer subagents:** add the one-line prompt from `docs/harness-setup.md#a-critic-or-reviewer-subagent` (run `wisdom lookup ... --point review --role critic`, cite the id that changed the verdict).
 

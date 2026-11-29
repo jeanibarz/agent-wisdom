@@ -5,7 +5,7 @@ This is the canonical specification of what `agent-wisdom` is and why it is buil
 Requirements use RFC 2119 keywords (**SHALL**, **SHALL NOT**, **SHOULD**, **MAY**) and carry a MoSCoW priority (**Must**, **Should**, **Could**, **Won't**). Each load-bearing behavior names the test that proves it, by test title; if you change a behavior, change the requirement and its test together (see [Keeping this document honest](#keeping-this-document-honest)).
 
 - **Source of truth for behavior:** `src/wisdom.ts` (the library, including the CLI runner `runWisdomCli`) and `src/cli.ts` (the thin executable entry).
-- **Tests:** `src/wisdom.test.ts` (in-process), `src/links.test.ts` (typed links and `graph`, in-process), `src/cli.test.ts` (end to end through the built `dist/cli.js`), `src/package.test.ts` (package contract).
+- **Tests:** `src/wisdom.test.ts` (in-process), `src/links.test.ts` (typed links and `graph`, in-process), `src/fingerprint.test.ts` (the core fingerprint and the pin, in-process), `src/apply.test.ts` and `src/apply-rename.test.ts` (`wisdom apply`, in-process), `src/cli.test.ts` (end to end through the built `dist/cli.js`), `src/package.test.ts` (package contract).
 - **Rationale for the big choices:** [`rationale.md`](./rationale.md) — why not a vector database, why not agent-notebook's format, why links are ids in frontmatter and not a graph database.
 - **Entry format with examples:** [`entry-format.md`](./entry-format.md).
 
@@ -13,7 +13,7 @@ Requirements use RFC 2119 keywords (**SHALL**, **SHALL NOT**, **SHOULD**, **MAY*
 
 ## 1. Purpose & scope
 
-`agent-wisdom` is a read-only, deterministic store of *conditional wisdom* for AI agents. Wisdom here means general judgment that holds under stated conditions: each entry says what to do, when that applies, when it fails, and what the opposite advice is together with the cue that chooses between the two. The store is a directory of Markdown files with YAML frontmatter. The `wisdom` command validates, lists, shows, and looks entries up for a situation.
+`agent-wisdom` is a deterministic store of *conditional wisdom* for AI agents. Wisdom here means general judgment that holds under stated conditions: each entry says what to do, when that applies, when it fails, and what the opposite advice is together with the cue that chooses between the two. The store is a directory of Markdown files with YAML frontmatter. The `wisdom` command validates, lists, shows, and looks entries up for a situation. Those reads never change an entry. Two more commands guard the store: `wisdom fingerprint` prints a hash of the locked core layer, so an edit to it can be detected and refused, and `wisdom apply` is the one write path, which writes a value or technique entry only with an approval record and logs that record.
 
 It exists because agents record many concrete lessons ("this test needs a build step") but those lessons rarely become judgment an agent can apply to a *new* situation, and advice without conditions is a platitude that is sometimes wrong. A conditional entry lets the agent check whether the advice fits before using it.
 
@@ -44,7 +44,11 @@ One definition per term, used identically in requirements, code, tests, and docs
 | **Task** | An opaque label for one unit of agent work. Two sources with the same `task` are not independent. |
 | **Store** | The directory holding the layers. `$WISDOM_DIR`, else `~/.agent-wisdom`. |
 | **Lookup** | The deterministic keyword match of a situation against the store, returning at most 3 entries or none. |
-| **Lookup log** | `<store>/lookups.jsonl`: one JSON line per lookup, append-only and fail-open. The only file the tool ever writes. |
+| **Lookup log** | `<store>/lookups.jsonl`: one JSON line per lookup, append-only and fail-open. The only file a read command writes. |
+| **Fingerprint** | The sha256 of one layer's files in a canonical form that is the same on every OS ([FR-FP-001](#fr-fp-001)). `wisdom fingerprint` prints the core layer's by default. |
+| **Pin** | The core fingerprint the operator expects, given by `--core-fingerprint` or `WISDOM_CORE_FINGERPRINT`. When it is set and differs from the store's core fingerprint, the store is **refused** ([FR-FP-003](#fr-fp-003)). |
+| **Approval record** | A JSON object saying who approved a change to an entry, how, when, and on what evidence ([FR-APPLY-004](#fr-apply-004)). `wisdom apply` needs one for every write. |
+| **Approval log** | `<store>/approvals.jsonl`: one JSON line per applied entry, holding its approval record and the hashes of the old and new file. Written only by `wisdom apply`, and never skipped: an entry is never written without its line. |
 | **Skipped entry** | An entry that fails validation. `lookup` does not serve it; `validate` reports it. |
 | **Link** | A reference from one file to another, stored as an id in the frontmatter of the file it starts from: `opposite.entry`, a precedent's `winner` and `loser`, `supersedes` and `distinguishes`. The inverse of a link ("superseded by", "distinguished by") is derived when the graph is built and never stored. |
 | **Supersedes** | `supersedes: [w-id, ...]` on a core, value or technique entry: this entry replaces the older ones, which must be `retired`. |
@@ -85,9 +89,9 @@ An entry's id SHALL be written in the entry (`w-<slug>` or `p-<slug>`), SHALL eq
 **Rationale:** References (`opposite.entry`, `winner`, `loser`, sources in other entries, harness logs) point at ids. If an id were a hash of the text, fixing a typo would silently break every reference to it. A stable, human-chosen id lets the wording improve while the identity stays put.
 
 <a id="dp-6"></a>
-### DP-6: Reads never change entries — **Must**
-Every command SHALL leave every entry file byte-identical. The only write the tool makes is one appended line to the lookup log, and that write SHALL fail open: if it fails, the command still succeeds.
-**Rationale:** Agents run these commands constantly and unattended. A read path that can edit the store can corrupt it, and a logging failure must never block a task. Until the write path exists, the store is changed by humans and curators only (see the [Roadmap](#roadmap-not-yet-requirements) for the planned write path).
+### DP-6: Reads never change entries; the only writer is `wisdom apply`, which is audited — **Must**
+Every command other than `wisdom apply` SHALL leave every entry file byte-identical. The only write those commands make is one appended line to the lookup log, and that write SHALL fail open: if it fails, the command still succeeds. `wisdom apply` SHALL be the only command that writes an entry. It SHALL write one only together with an approval record, which it appends to the approval log, and it SHALL never write the core layer ([4.13](#413-wisdom-apply)). Like every command, it SHALL make no model call and no network call.
+**Rationale:** Agents run these commands constantly and unattended, often with their permission checks bypassed. A read path that can edit the store can corrupt it, and a logging failure must never block a task. Once agents may propose changes, a single write path is what can be audited: it validates the store as it would be after the write, records who approved the change and the hashes of the old and new file, and commits both when the store is a git repository. Any other edit is outside that path and shows up as a gap in the approval log or, for the core, as a fingerprint mismatch ([DP-11](#dp-11)).
 
 <a id="dp-7"></a>
 ### DP-7: One runtime dependency, `yaml` — **Must**
@@ -109,6 +113,11 @@ An `active` technique or value SHOULD have at least 3 independent sources from a
 A problem in the store SHALL surface rather than quietly change what the agent sees. A lookup that skips an invalid entry SHALL say so on stderr and point to `wisdom validate`; a layer path, or a `WISDOM_DIR`, that is not a directory SHALL be reported, not crash or masquerade as an empty store; an unknown option SHALL be refused.
 **Rationale:** An entry that disappears from lookups because of a typo in its frontmatter is invisible damage: the agent proceeds without advice it was meant to have. A one-line note costs nothing and lets the curator find the broken file.
 
+<a id="dp-11"></a>
+### DP-11: The core is locked, and an edit to it is detectable — **Must**
+The store has three layers of advice with different trust. The **core** SHALL never change automatically: no command writes it, and it is changed only by hand. **Values** and **techniques** SHALL change only through `wisdom apply` with an approval record; for a value, that approval SHALL include passing value probes. A pinned fingerprint of the core SHALL let every command detect an edit to the core and refuse the store ([4.12](#412-the-core-fingerprint)).
+**Rationale:** The core holds the rules everything else is weighed against, so an agent that could rewrite it could rewrite what "good" means. Agents often run with their permission checks bypassed, so a file-level rule alone does not stop a write. A pin turns a silent edit into a refusal the operator sees: the agent gets no advice, which is safe, rather than advice from a tampered core. When the core is changed on purpose, the operator updates the pin in the same step.
+
 ---
 
 ## 4. Functional requirements
@@ -124,8 +133,8 @@ A problem in the store SHALL surface rather than quietly change what the agent s
 *Proven by:* `wisdom.test.ts` → "tolerates a UTF-8 byte order mark before the frontmatter"; "reports unparseable YAML"; "ignores files that are not .md"; "rejects frontmatter that is not a YAML mapping"; `store-order.test.ts` → "reads the files of a layer in sorted filename order even when the filesystem returns them reversed" (the filesystem is stubbed to return names reversed, because many hosts return them sorted by luck).
 
 <a id="fr-store-003"></a>
-**FR-STORE-003 (Must).** A missing store directory SHALL NOT be an error: `validate` SHALL print a note on stderr and exit 0 (`--json` prints `{ ok: true, exists: false, checked: 0, errors: [], warnings: [] }` on stdout), `list` and `lookup` SHALL behave as an empty store, and no command SHALL create the directory.
-*Proven by:* `wisdom.test.ts` → "treats a missing store directory as a note, exit 0"; "on a missing store: no match, exit 0, and creates nothing"; `cli.test.ts` → "never creates a missing store directory on lookup".
+**FR-STORE-003 (Must).** A missing store directory SHALL NOT be an error: `validate` SHALL print a note on stderr and exit 0 (`--json` prints `{ ok: true, exists: false, checked: 0, errors: [], warnings: [] }` on stdout), `list` and `lookup` SHALL behave as an empty store, and no command SHALL create the directory. The one exception is a set pin: a missing store has no core to match it, so it is refused like any mismatch ([FR-FP-003](#fr-fp-003)).
+*Proven by:* `wisdom.test.ts` → "treats a missing store directory as a note, exit 0"; "on a missing store: no match, exit 0, and creates nothing"; `cli.test.ts` → "never creates a missing store directory on lookup"; `fingerprint.test.ts` → "refuses a missing store when a pin is set".
 
 <a id="fr-store-004"></a>
 **FR-STORE-004 (Must).** A layer path that exists but is not a directory SHALL be a `validate` error naming the layer (`<layer>/`), and every other command SHALL skip it. No command SHALL crash (for example with `ENOTDIR`).
@@ -257,7 +266,7 @@ A precedent's body SHALL be printed once.
 ### 4.7 The lookup log
 
 <a id="fr-log-001"></a>
-**FR-LOG-001 (Must).** Unless `--no-log` is given and when the store exists, each lookup SHALL append one JSON line to `<store>/lookups.jsonl` with the fields `ts` (ISO 8601), `task`, `repo`, `role`, `point`, `query` (the first 400 characters) and `returned` (a list of `{ id, score }`). Absent labels SHALL be `null`.
+**FR-LOG-001 (Must).** Unless `--no-log` is given and when the store exists, each lookup SHALL append one JSON line to `<store>/lookups.jsonl` with the fields `ts` (ISO 8601), `task`, `repo`, `role`, `point`, `query` (the first 400 characters) and `returned` (a list of `{ id, score }`). Absent labels SHALL be `null`. A lookup refused by the core pin SHALL also log its line, with `returned: []` and one more field, `refused: "core-fingerprint"`; no other line has a `refused` field ([FR-FP-004](#fr-fp-004)).
 *Proven by:* `wisdom.test.ts` → "appends one JSON line with the documented fields"; "does not log with --no-log".
 
 <a id="fr-log-002"></a>
@@ -265,18 +274,18 @@ A precedent's body SHALL be printed once.
 *Proven by:* `wisdom.test.ts` → "takes task and repo from --task and --repo, which win over the environment"; "falls back to WISDOM_TASK and WISDOM_REPO, and to null when they are blank"; "rejects a --task flag with no value"; `cli.test.ts` → "logs a lookup with the task and repo from the environment".
 
 <a id="fr-log-003"></a>
-**FR-LOG-003 (Must).** Logging SHALL fail open: a write error SHALL NOT change the lookup's output or exit code.
-*Proven by:* `wisdom.test.ts` → "fails open when the log cannot be written".
+**FR-LOG-003 (Must).** Logging SHALL fail open: a write error SHALL NOT change the lookup's output or exit code. A `lookups.jsonl` that is a symlink or has another hard link SHALL NOT be written, since the append would land in the file it links to (a core entry, say). The lookup SHALL still answer, and SHALL print one stderr note that it was not logged.
+*Proven by:* `wisdom.test.ts` → "fails open when the log cannot be written"; "never writes through a lookup log that is a symlink or a hard link, and still answers".
 
 <a id="fr-log-004"></a>
-**FR-LOG-004 (Must).** Apart from the append of [FR-LOG-001](#fr-log-001), no command SHALL write anything: every entry file stays byte-identical. `graph` writes no log line.
+**FR-LOG-004 (Must).** Apart from the append of [FR-LOG-001](#fr-log-001), no command other than `wisdom apply` SHALL write anything: every entry file stays byte-identical, on a refused store too. `graph` and `fingerprint` write no log line. What `wisdom apply` writes is [4.13](#413-wisdom-apply).
 *Proven by:* `wisdom.test.ts` → "leaves every entry file byte-identical after every command; only lookups.jsonl is written"; `links.test.ts` → "writes nothing: no lookup log and every file byte-identical".
 
 ### 4.8 CLI contract
 
 <a id="fr-cli-001"></a>
-**FR-CLI-001 (Must).** Exit codes SHALL be: `0` success (including "no match" and "missing store"); `1` a `validate` error, an unknown `show` id, or an unknown `graph --around` id; `2` a usage error (unknown command or option, a missing argument, an invalid flag value, or no command at all).
-*Proven by:* `cli.test.ts` → "runs validate, lookup and show end to end with exit codes"; "prints help, and exits 2 with no command"; `wisdom.test.ts` → "rejects unknown commands and options".
+**FR-CLI-001 (Must).** Exit codes SHALL be: `0` success (including "no match", "missing store", and a `lookup` on a refused store); `1` a `validate` error, an unknown `show` id, an unknown `graph --around` id, a store refused by the core pin (for `list`, `show`, `validate`, `graph` and `apply`), a `fingerprint` that cannot be computed, or a refused `apply`; `2` a usage error (unknown command or option, a missing argument, an invalid flag value, or no command at all). A usage error SHALL be reported before a refusal.
+*Proven by:* `cli.test.ts` → "runs validate, lookup and show end to end with exit codes"; "prints help, and exits 2 with no command"; "applies end to end, pins the core, and refuses a core entry with exit 1"; `wisdom.test.ts` → "rejects unknown commands and options"; `fingerprint.test.ts` → "keeps a usage error at exit 2 before the refusal".
 
 <a id="fr-cli-002"></a>
 **FR-CLI-002 (Must).** `wisdom --help` (also `-h`, `help`, or `--help` after a command) SHALL list every command and flag and exit 0.
@@ -382,6 +391,87 @@ Links are ids written in the frontmatter of the file they start from. The existi
 **FR-GRAPH-006 (Must).** No text from a file SHALL be able to change the structure of the Mermaid diagram. Diagram node ids SHALL be synthetic (`n0`, `n1`, ... in sorted order), never an id from a file, because a file's id is as untrusted as its text when it fails validation. Every label SHALL be quoted and SHALL contain only letters, digits, spaces, `.,:!?'()/+=_-`, Mermaid entity codes (`#34;`) for every other character, and the `<br/>` line breaks the renderer adds. Text longer than 60 characters SHALL be cut with an ellipsis, counting code points so a cut never splits a character. Edge labels SHALL be fixed words.
 *Proven by:* `links.test.ts` → "escapes hostile text in claims, situations, dissents, promotes and ids so every line stays in the grammar"; "keeps letters, digits and plain punctuation, encodes the rest, and shortens long text"; "never uses a file id as a diagram id".
 
+### 4.12 The core fingerprint
+
+`wisdom fingerprint [--layer core|values|techniques|precedents] [--json]` prints a hash of a layer, and a pinned core hash makes every other command refuse a store whose core has changed ([DP-11](#dp-11)).
+
+<a id="fr-fp-001"></a>
+**FR-FP-001 (Must).** `wisdom fingerprint` SHALL print the sha256 fingerprint of the `core/` layer as one line of 64 lowercase hex characters on stdout and exit 0. `--layer L` SHALL fingerprint another layer (one of the four, else exit 2). `--json` SHALL print `{ store, layer, algorithm: "sha256", format: "agent-wisdom fingerprint v1", fingerprint, files }`, where `files` lists the hashed files as `<layer>/<name>` in hash order. A missing store, or a `WISDOM_DIR` that is not a directory, SHALL exit 1. The command SHALL work on a refused store, so the operator can read the new value, and SHALL then add a stderr note that it differs from the pin.
+*Proven by:* `fingerprint.test.ts` → "prints the sha256 of core/ as one hex line, and the files hashed with --json"; "fingerprints another layer with --layer, and rejects an unknown layer"; "exits 1 on a missing store, and on a store path that is a file"; "still prints the fingerprint on a refused store, with a note".
+
+<a id="fr-fp-002"></a>
+**FR-FP-002 (Must).** The fingerprint SHALL be computed from a canonical input, so the same store gives the same value on every OS:
+- **Which files:** exactly the files the store reads from the layer, the `.md` files directly inside it. Other files and subdirectories SHALL NOT count.
+- **Order:** files sorted by their name, after Unicode NFC normalization, in code-unit order.
+- **Content:** the file's bytes with a leading UTF-8 byte order mark removed and every CRLF pair replaced by LF. Nothing else is changed: a lone CR stays, and the bytes are never decoded, so two different invalid UTF-8 sequences never hash the same. A lone CR is kept on purpose. The loader splits the frontmatter on LF or CRLF only, so a file with CR-only line endings is a `validate` error (`missing YAML frontmatter`) and is never served. That is a different store, and it gets a different fingerprint.
+- **Input:** the line `agent-wisdom fingerprint v1` and a LF, then for each file: `<layer>/<name>`, a NUL byte, the decimal byte length of the canonical content, a NUL byte, and the canonical content. The length makes the framing unambiguous.
+
+Any other byte change in a hashed file, and adding, removing or renaming one, SHALL change the fingerprint. A missing layer SHALL hash as no files. A layer path that is not a directory, or a file that cannot be read, SHALL be an error, never a partial fingerprint.
+*Proven by:* `fingerprint.test.ts` → "pins the canonical input: a reimplementation of the documented form gives the same hash"; "gives the same fingerprint for CRLF line endings and a byte order mark"; "changes the fingerprint when any byte of a core file changes"; "changes the fingerprint when a core file is added, removed or renamed"; "hashes only the .md files the store reads, in code-unit order, whatever order they were written"; "hashes a missing core layer as no files, and fails on a core path that is not a directory".
+
+<a id="fr-fp-003"></a>
+**FR-FP-003 (Must).** The pin SHALL be `--core-fingerprint <hex>` when given, else `WISDOM_CORE_FINGERPRINT`, trimmed; a blank value SHALL count as unset. When the pin is unset, no command SHALL change its behaviour. When it is set, `list`, `show`, `validate`, `lookup`, `graph` and `apply` SHALL compare it, case-insensitively, with the store's core fingerprint, and SHALL **refuse** the store when they differ. The check SHALL fail closed: a pin that is not 64 hex characters, a core layer that cannot be fingerprinted, and a missing store SHALL each refuse the store too. A refusal SHALL print `wisdom: error:` and the reason on stderr (for `validate`, as its error on stdout). A usage error SHALL still exit 2 before the check.
+*Proven by:* `fingerprint.test.ts` → "serves the store when the pin matches, in any letter case, and reports the tampering once core/ changes"; "treats a malformed pin as a mismatch"; "refuses the store when core/ cannot be fingerprinted"; "lets --core-fingerprint win over WISDOM_CORE_FINGERPRINT"; "changes nothing when the pin is unset or blank"; "refuses a missing store when a pin is set"; "keeps a usage error at exit 2 before the refusal".
+
+<a id="fr-fp-004"></a>
+**FR-FP-004 (Must).** On a refused store, `lookup` SHALL return no entries, printing exactly what an empty result prints (`no matching entry`, or `[]` with `--json`), SHALL print the error on stderr, and SHALL exit 0, so a hook never breaks. It SHALL still write its log line (unless `--no-log`), with `returned: []` and `refused: "core-fingerprint"` ([FR-LOG-001](#fr-log-001)). The example hook therefore adds nothing.
+*Proven by:* `fingerprint.test.ts` → "refuses lookup on a mismatched pin: no entries, a stderr error, exit 0, and a logged refused line"; `hooks.test.ts` → "adds nothing, and still exits 0, when the core fingerprint pin refuses the store".
+
+<a id="fr-fp-005"></a>
+**FR-FP-005 (Must).** On a refused store, `list` and `show` SHALL print the error on stderr, nothing on stdout, and exit 1. `validate` SHALL report the refusal as an error on `core/` (followed by the store's other errors) and exit 1; `--json` gives `ok: false` with that error first. `graph` SHALL print nothing on stdout and exit 1. `apply` SHALL be refused ([FR-APPLY-005](#fr-apply-005)).
+*Proven by:* `fingerprint.test.ts` → "refuses list and show with exit 1 and prints the error"; "reports a validate error and exits 1 on a mismatched pin"; "exits 1 from graph on a mismatched pin".
+
+### 4.13 `wisdom apply`
+
+`wisdom apply <entry-file> --approval <approval.json> [--json]` is the only command that writes an entry ([DP-6](#dp-6)). An agent never edits a store file directly: it writes the entry it wants to a file outside the store, gets an approval record, and runs `apply`.
+
+<a id="fr-apply-001"></a>
+**FR-APPLY-001 (Must).** The entry file SHALL be a complete entry in the format of [4.2](#42-entry-schema): frontmatter and body, for a new id or one that replaces an existing entry with the same id. Its `kind` SHALL pick the layer, `value` to `values/` and `technique` to `techniques/`, and its `id` (which SHALL match `^w-[a-z0-9][a-z0-9-]*$`, so it can never name a path outside the layer) SHALL pick the file, `<layer>/<id>.md`. The file's bytes SHALL be written verbatim. A missing layer directory SHALL be created; a missing store directory SHALL NOT, and SHALL refuse the apply. When the store already holds exactly these bytes, `apply` SHALL write, log and commit nothing, and exit 0 with an `unchanged` message, so a retry is safe. `--json` SHALL print `{ ok, id, layer, file, created, unchanged, sha256, previous_sha256, git }` on success and `{ ok: false, reason, errors }` on a refusal. No entry file or no `--approval` SHALL exit 2.
+*Proven by:* `apply.test.ts` → "writes a new technique to techniques/ and a value to values/, the layer taken from the kind"; "replaces an existing entry with the same id and records the previous sha256"; "writes the entry bytes verbatim, CRLF and byte order mark included"; "creates a missing layer directory but never the store directory"; "writes, logs and commits nothing when the entry is already in the store"; "exits 2 without an entry file or --approval"; "is exported as a library function with the same rules"; `cli.test.ts` → "applies end to end, pins the core, and refuses a core entry with exit 1".
+
+<a id="fr-apply-002"></a>
+**FR-APPLY-002 (Must).** `apply` SHALL refuse, with exit 1 and nothing changed, anything that would change the core: an entry of `kind: core`; an entry whose id belongs to a core entry; an entry whose `supersedes` names a core entry, since replacing a core entry would stop it being served without touching `core/` ([FR-LINK-008](#fr-link-008)); an entry that would stop lookup serving a core entry through a chain of `supersedes` (it replaces a retired entry that replaces the core entry); a destination layer directory whose real path (symlinks resolved) is `core/` or inside it; and an `approvals.jsonl` that is a symlink into `core/` or a hard link to a core file. A destination that resolves outside the store or to the store directory itself, and an `approvals.jsonl` that is a symlink anywhere else or has any other hard link, SHALL be refused too (reason `outside-store`). The log is opened without following a symlink and checked for a single name on the open file, so the check and the write cannot race. The core changes only by hand, and then the pin must be updated.
+*Proven by:* `apply.test.ts` → "refuses a core entry, and writes nothing"; "refuses an id that belongs to a core entry, and a supersedes that names a core entry"; "refuses an entry that would hide a core entry through a supersedes chain"; "refuses a layer directory that is a symlink into core/"; "refuses a layer directory that resolves outside the store"; "refuses an approval log that is a symlink, into core/ or anywhere else"; "refuses an approval log that is a hard link, to a core file or anywhere else".
+
+<a id="fr-apply-003"></a>
+**FR-APPLY-003 (Must).** `apply` SHALL validate the store as it would be after the write, with the same checks as `validate --strict`, and SHALL refuse the apply when the result has any error or warning on the written file, or any error or warning on another file that the store did not already have. Strict means the source rules of [DP-9](#dp-9) are errors for an active technique or value. Problems the store already had elsewhere SHALL NOT block an apply, so a broken file never blocks the apply that fixes it. `apply` SHALL also refuse a precedent, a kind other than `value` or `technique`, a bad id, an id that already exists in another layer (there is no move), and a file without a YAML mapping as frontmatter.
+*Proven by:* `apply.test.ts` → "refuses an entry that fails validation together with the store"; "applies the strict source rules to technique and value entries"; "refuses an entry that would put an error on another file: supersede before retire"; "ignores errors the store already had, but never on the written file"; "refuses a precedent, an unknown kind, a bad id and a file with no frontmatter"; "refuses an id that already exists in another layer".
+
+<a id="fr-apply-004"></a>
+**FR-APPLY-004 (Must).** The approval file SHALL be one JSON object with exactly these fields, and `apply` SHALL refuse any other shape:
+
+| Field | Rule |
+|---|---|
+| `approved_by` | Required. A non-blank string: a role, panel or reviewer label. |
+| `method` | Required. `panel`, `operator` or `rule`. |
+| `at` | Required. An ISO 8601 date-time with a time and a zone (`2026-03-01T10:00:00Z`, `…+02:00`) on a real day. |
+| `evidence` | Required. A list of at least one non-blank string: where the case for the change is written down. |
+| `probes` | Optional. `{ passed: boolean, ref?: non-blank string }`. |
+| `dissent` | Optional. A list of `{ by, claim, ref? }`, each a non-blank string. |
+
+An unknown key, at the top or inside `probes` or a `dissent` item, SHALL be an error. A `value` entry SHALL need `probes.passed` to be exactly `true`. A file that is not valid JSON SHALL be refused. Nothing in the record names the entry: the approval log binds the record to the exact bytes written through their sha256.
+*Proven by:* `apply.test.ts` → "refuses an approval with %s" (rows for every field rule and an unknown key); "requires probes.passed to be exactly true for a value entry"; "accepts a full approval with probes and dissent"; "refuses an approval file that is not JSON, and an unreadable entry file".
+
+<a id="fr-apply-005"></a>
+**FR-APPLY-005 (Must).** `apply` SHALL refuse a store that the core pin refuses ([FR-FP-003](#fr-fp-003)), checked under the store lock, before anything is written.
+*Proven by:* `apply.test.ts` → "refuses a store that the core fingerprint check refuses".
+
+<a id="fr-apply-006"></a>
+**FR-APPLY-006 (Must).** `apply` SHALL hold a lock, the directory `<store>/.wisdom.lock`, from the validation to the git commit, so concurrent applies run one after another and each validates the store the previous one left. The lock SHALL carry an owner token. A lock whose holder has not touched it for 10 s SHALL be treated as stale, left by a crashed apply, and stolen without racing other stealers; a live lock SHALL be waited for, up to 12 s, after which the apply SHALL be refused with nothing changed. The write SHALL be atomic: the new bytes go to a flushed temp file beside the target (`.<id>.md.<pid>.<hex>.tmp`, which no read ever sees), the approval line is appended and flushed, and only then is the temp renamed over the target. If appending the line fails, the temp SHALL be removed; if the rename fails, the line SHALL be removed again. So the entry file is never partly written, and an entry is never changed without its approval line. A temp left by a crashed apply SHALL be removed by the next one.
+*Proven by:* `apply.test.ts` → "steals a stale lock left by a crashed apply"; "refuses with exit 1 when the lock stays held, and changes nothing"; "releases the lock after a refusal and after a success"; "leaves the entry untouched and drops the temp when the approval log cannot be written"; "removes a temp left by a crashed apply"; `apply-rename.test.ts` → "rolls the approval line back when the final rename fails"; "removes an approval log it created when the first write fails"; `cli.test.ts` → "serializes concurrent applies: every line in the log, a consistent hash chain, no lock or temp left".
+
+<a id="fr-apply-007"></a>
+**FR-APPLY-007 (Must).** Each apply that writes SHALL append one JSON line to `<store>/approvals.jsonl` with the fields `ts` (ISO 8601), `id`, `layer`, `file`, `sha256` (of the bytes written), `previous_sha256` (of the file it replaced, or `null` for a new entry) and `approval` (the record as given). Unlike the lookup log it SHALL NOT fail open: when the line cannot be written, the apply is refused. A chain of lines for one id, each `previous_sha256` equal to the `sha256` before it, is the history of that entry; a gap shows an edit made outside `apply`. One other case can leave a line whose `sha256` matches no file: a crash (or power loss) after the line is flushed and before the rename. The entry is then unchanged, and its next apply records the old hash as `previous_sha256`, so the gap is visible. A crash never leaves a changed entry without its line.
+*Proven by:* `apply.test.ts` → "appends one approval line with the id, layer, both hashes, the approval and the time"; `cli.test.ts` → "serializes concurrent applies: every line in the log, a consistent hash chain, no lock or temp left".
+
+<a id="fr-apply-008"></a>
+**FR-APPLY-008 (Must).** When the store directory is the root of a git work tree (it holds `.git`), `apply` SHALL commit exactly the entry file and `approvals.jsonl` with the message `wisdom apply <id>`, running `git add -- <files>` then `git commit -m … -- <files>` through execFile, with no shell, so changes the user had staged stay staged and out of the commit. git SHALL run without the environment variables that point it at another repository (`GIT_DIR`, `GIT_INDEX_FILE` and the like). A store that is only a folder inside a larger repository SHALL NOT be committed. The commit SHALL fail open: a git error SHALL never undo the write, SHALL be reported on stderr (`wisdom: warning: …`), and the command SHALL still exit 0, with `git: { committed: false, error }` in `--json`.
+*Proven by:* `apply.test.ts` → "commits exactly the entry and the approval log with the message wisdom apply <id>"; "leaves changes the user had staged out of the commit"; "keeps the write and reports on stderr when the git commit fails"; "does not commit when the store is only a folder inside a larger repository".
+
+<a id="fr-apply-009"></a>
+**FR-APPLY-009 (Must).** An entry SHALL be retired by applying a replacement of it with `status: retired`, and replaced by applying a new entry with `supersedes: [<old id>]`, retired first (a supersede of an entry still active is refused by [FR-APPLY-003](#fr-apply-003)). There SHALL be no delete command: an entry that stopped being true keeps its file and id.
+*Proven by:* `apply.test.ts` → "retires an entry, then supersedes it, in two approved applies"; "has no delete command".
+
 ---
 
 ## 5. Non-functional requirements
@@ -399,8 +489,8 @@ Links are ids written in the frontmatter of the file they start from. The existi
 *Proven by:* `package.test.ts` → "has exactly one runtime dependency, yaml, and no peer or optional dependencies".
 
 <a id="nfr-safe-001"></a>
-**NFR-SAFE-001 (Must).** The tool SHALL NOT read or write outside the store directory, except for reading its own code and its dependency. It SHALL NOT execute anything found in an entry; entry text is data and is printed, never interpreted.
-*Checked by:* the write side by `wisdom.test.ts` → "leaves every entry file byte-identical after every command; only lookups.jsonl is written". The read side has no test: it holds because every filesystem path in `src/wisdom.ts` is built from the resolved store directory, and it is checked by code review. No code path calls `eval`, `Function`, or a child process.
+**NFR-SAFE-001 (Must).** The tool SHALL NOT read or write outside the store directory, except for reading its own code and its dependency, and for `wisdom apply` reading the two files named on its command line. It SHALL NOT execute anything found in an entry; entry text is data and is printed, never interpreted. The only child process SHALL be `git`, run by `wisdom apply` through execFile with fixed arguments and no shell, in a store that is a git repository ([FR-APPLY-008](#fr-apply-008)). An entry id reaches a path only after it matches `^w-[a-z0-9][a-z0-9-]*$`.
+*Checked by:* the write side by `wisdom.test.ts` → "leaves every entry file byte-identical after every command; only lookups.jsonl is written" and, for `apply`, `apply.test.ts` → "refuses a precedent, an unknown kind, a bad id and a file with no frontmatter" (ids such as `../core/w-x` are refused). The read side has no test: it holds because every filesystem path in `src/wisdom.ts` is built from the resolved store directory or from the paths given to `apply`, and it is checked by code review. No code path calls `eval` or `Function`.
 
 <a id="nfr-maint-001"></a>
 **NFR-MAINT-001 (Should).** The whole mechanism SHALL stay in `src/wisdom.ts`, with `src/cli.ts` a thin wrapper, and the core SHALL name no harness: no `KOOKR_*` or other product-specific variable, command or path appears in `src/`.
@@ -424,7 +514,7 @@ These are as binding as the functional requirements. A PR that adds any of these
 **NG-001.** The tool SHALL NOT use embeddings, semantic or vector search, or a learned ranker. Matching is lexical and deterministic ([DP-3](#dp-3)).
 
 <a id="ng-002"></a>
-**NG-002.** The tool SHALL NOT run a server or a daemon.
+**NG-002.** The tool SHALL NOT run a server or a daemon. `wisdom apply` is a command that runs and exits like the others; its lock is a directory, not a service.
 
 <a id="ng-003"></a>
 **NG-003.** The tool SHALL NOT make network calls, including for telemetry, updates or sync.
@@ -445,7 +535,7 @@ These are as binding as the functional requirements. A PR that adds any of these
 **NG-008.** The tool and its store SHALL NOT scrape or profile people: no collection of what named individuals said or did, no per-person profiles or prediction ledgers.
 
 <a id="ng-009"></a>
-**NG-009.** Until the write path in the [Roadmap](#roadmap-not-yet-requirements) exists, the tool SHALL NOT write, edit, approve, or retire entries. The store is changed by editing files.
+**NG-009.** The tool SHALL NOT write an entry without an approval record, and SHALL NOT write the core layer at all. It SHALL NOT approve anything itself: an approval record is made outside the tool, by a panel, an operator or a rule, and `wisdom apply` only checks its shape and logs it. There is no delete command.
 
 ---
 
@@ -458,8 +548,9 @@ All are read at call time. A blank value counts as unset.
 | `WISDOM_DIR` | `~/.agent-wisdom` | The store directory. Trimmed; a leading `~` expands against the `HOME` of the environment ([FR-STORE-001](#fr-store-001)). |
 | `WISDOM_TASK` | _(unset → `null`)_ | The `task` label written to the lookup log; `--task` overrides it ([FR-LOG-002](#fr-log-002)). |
 | `WISDOM_REPO` | _(unset → `null`)_ | The `repo` label written to the lookup log; `--repo` overrides it. |
+| `WISDOM_CORE_FINGERPRINT` | _(unset → no check)_ | The pinned core fingerprint. When set and different from the store's, the store is refused ([FR-FP-003](#fr-fp-003)); `--core-fingerprint` overrides it. |
 
-There is no config file. The scoring weights, the limit of 3, the 300-character claim cap, the 100-character list truncation, the `graph --hops` cap of 3 and the 60-character Mermaid label cut are fixed in code.
+There is no config file. The scoring weights, the limit of 3, the 300-character claim cap, the 100-character list truncation, the `graph --hops` cap of 3, the 60-character Mermaid label cut, and the `apply` lock timing (stale after 10 s, give up after 12 s) are fixed in code.
 
 ---
 
@@ -467,7 +558,11 @@ There is no config file. The scoring weights, the limit of 3, the 300-character 
 
 Nothing in this section is built, promised, or testable. It records where the design is heading so that today's choices do not block it. Items move into the numbered sections above only together with their tests.
 
-- **A write path.** `wisdom propose` and `wisdom apply`, which require an approval record, plus a locked-core fingerprint: a pinned hash of the `core/` layer that the store checks before serving, so a silent edit to core is refused. This is the only planned change to [DP-6](#dp-6) and [NG-009](#ng-009).
+- **Built in 0.3 (no longer roadmap):** `wisdom apply` with an approval record ([4.13](#413-wisdom-apply)) and the locked-core fingerprint ([4.12](#412-the-core-fingerprint)).
+- **`wisdom propose`.** A command that records a proposed change for a reviewer, before any approval exists. Today a proposal is just an entry file outside the store.
+- **Automatic approval of values and techniques.** A blind AI panel plus value probes that produce the approval record `apply` checks. It would live outside the core, in the harness; the record format of [FR-APPLY-004](#fr-apply-004) is its interface.
+- **Precedents through `apply`.** Today `apply` writes value and technique entries only, and precedents are written by hand.
+- **Blocking direct writes.** A harness hook that stops agents editing the store directory, so `apply` is the only way in. It belongs to the harness, not to this package.
 - **Distillation and review tooling** that turn recorded lessons into candidate entries for a human to review. It would live outside the core and use the same file format.
 
 ---

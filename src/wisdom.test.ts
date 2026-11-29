@@ -1,7 +1,7 @@
 // Tests for the wisdom library and its CLI runner (src/wisdom.ts). All fixtures
 // are synthetic and live in temp dirs; no real store is ever read.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { effectiveSources, loadStore, lookupEntries, resolveStoreDir, runWisdomCli, tagTokens } from './wisdom.js';
@@ -329,6 +329,24 @@ describe('lookup', () => {
       expect(existsSync(logPath())).toBe(false);
     });
 
+    it('never writes through a lookup log that is a symlink or a hard link, and still answers', () => {
+      seed();
+      const core = readFileSync(join(dir, 'core', 'w-core.md'));
+      symlinkSync(join('core', 'w-core.md'), logPath());
+      let r = run(['lookup', 'narrow test']);
+      expect(r.code).toBe(0);
+      expect(r.out).toContain('w-alpha');
+      expect(r.err).toContain('lookups.jsonl is a symlink or has another hard link; the lookup was not logged');
+      expect(readFileSync(join(dir, 'core', 'w-core.md')).equals(core)).toBe(true);
+      rmSync(logPath());
+      linkSync(join(dir, 'core', 'w-core.md'), logPath());
+      r = run(['lookup', 'narrow test']);
+      expect(r.code).toBe(0);
+      expect(r.out).toContain('w-alpha');
+      expect(r.err).toContain('the lookup was not logged');
+      expect(readFileSync(join(dir, 'core', 'w-core.md')).equals(core)).toBe(true);
+    });
+
     it('fails open when the log cannot be written', () => {
       seed();
       mkdirSync(logPath()); // appending to a directory throws EISDIR
@@ -369,7 +387,7 @@ describe('resolveStoreDir', () => {
 describe('cli misc', () => {
   it('documents all commands in --help', () => {
     const r = run(['--help']);
-    for (const c of ['validate', 'list', 'show', 'lookup', 'graph', '--strict', '--no-log', '--point', '--around', '--hops', '--format']) expect(r.out).toContain(c);
+    for (const c of ['validate', 'list', 'show', 'lookup', 'graph', 'fingerprint', 'apply', '--approval', '--core-fingerprint', 'WISDOM_CORE_FINGERPRINT', '--strict', '--no-log', '--point', '--around', '--hops', '--format']) expect(r.out).toContain(c);
   });
   it('rejects unknown commands and options', () => {
     expect(run(['frobnicate']).code).toBe(2);
@@ -611,7 +629,9 @@ describe('reads never change entries', () => {
       return out;
     };
     const before = snapshot();
-    for (const args of [['validate', '--strict'], ['list'], ['show', 'w-alpha'], ['lookup', 'narrow test'], ['lookup', 'deploy risk', '--point', 'merge'], ['graph'], ['graph', '--json', '--around', 'w-alpha', '--hops', '3']]) run(args);
+    for (const args of [['validate', '--strict'], ['list'], ['show', 'w-alpha'], ['lookup', 'narrow test'], ['lookup', 'deploy risk', '--point', 'merge'], ['graph'], ['graph', '--json', '--around', 'w-alpha', '--hops', '3'], ['fingerprint'], ['fingerprint', '--layer', 'techniques', '--json']]) run(args);
+    // A refused store is read the same way: nothing but the lookup log line changes.
+    for (const args of [['validate'], ['list'], ['lookup', 'narrow test'], ['graph']]) run([...args, '--core-fingerprint', 'f'.repeat(64)]);
     expect(snapshot()).toEqual(before);
     expect(readdirSync(dir).sort()).toEqual(['core', 'lookups.jsonl', 'precedents', 'techniques', 'values']);
   });

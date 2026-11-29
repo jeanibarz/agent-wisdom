@@ -42,13 +42,14 @@ sed '/^## 6\. /,$d' <path-to-agent-wisdom>/AGENTS.md > ./AGENTS.md && ln -s AGEN
 Codex auto-loads `AGENTS.md`. Append this block to the global file `~/.codex/AGENTS.md` (or to a project's own):
 
 ```markdown
-## Wisdom store (read-only)
+## Wisdom store
 
 At a decision point (plan, commit, pr-create, merge, review, reply, triage) - never at task start - run
 `wisdom lookup "<the situation in plain words>" --point <trigger>`. For each entry returned, check
 `applies`, then `fails`; use the `cue` to choose between the entry and its `opposite`. "no matching entry"
 means proceed without it; never invent an entry. Name the entry id you applied in the commit message, PR
-description or reply. The store is read-only for you: do not edit it.
+description or reply. Never edit files in the store: the only way to change an entry is
+`wisdom apply <entry-file> --approval <approval.json>` with an approval you did not write yourself.
 ```
 
 That is the whole integration for Codex. If your Codex version supports tool-call hooks, the Claude Code hook below can be adapted; this guide documents the hook only on Claude Code, where it is tested.
@@ -99,6 +100,19 @@ Environment the script reads: `WISDOM_BIN` (default `wisdom`; set it if `wisdom`
 
 ---
 
+## Locking the core: pin its fingerprint
+
+Agents in a harness often run with their permission checks bypassed, so pin the core layer's fingerprint in the environment the agents run in. Every command then refuses a store whose `core/` has changed:
+
+```sh
+wisdom fingerprint                       # prints the sha256 of core/, e.g. e3f71c33...
+export WISDOM_CORE_FINGERPRINT=<that value>
+```
+
+Keep the value where an agent cannot change it, such as the harness's own source or launch configuration, not the store. On a refused store `lookup` returns no entry, prints `wisdom: error: ... the store is refused` on stderr, still exits 0 (so the hook never breaks), and logs `refused: "core-fingerprint"`; `list`, `show`, `validate`, `graph` and `apply` exit 1. When you change `core/` on purpose, by hand, run `wisdom fingerprint` again and update the pin in the same change. The fingerprint is the same on Linux, macOS and Windows checkouts, whatever their line endings.
+
+Changes to values and techniques go through `wisdom apply` with an approval record ([entry format](entry-format.md#writing-an-entry-wisdom-apply)). To make that the only way in, a harness can add its own hook that blocks direct writes to the store directory; that hook belongs to the harness, not to this package.
+
 ## Labelling lookups: task and repo
 
 The lookup log can say which task and which repository each lookup came from. The labels are optional and cost nothing: export `WISDOM_TASK` and `WISDOM_REPO` in the environment the agent runs in (or pass `--task` and `--repo`). They are opaque strings: use whatever identifies a unit of work and a repository in your setup. Nothing else is read from the environment for this ([FR-LOG-002](requirements.md#fr-log-002)).
@@ -132,4 +146,5 @@ Each line is `{"ts", "task", "repo", "role", "point", "query", "returned": [{"id
 | `error: WISDOM_DIR ... is not a directory` (validate) or the same as a stderr note (list, lookup) | `WISDOM_DIR` names a file, not a directory. Lookup still answers "no matching entry" so hooks never break. |
 | `wisdom: note: N entries failed validation and were skipped` | Run `wisdom validate`: those entries are invisible to lookup until fixed. |
 | Lookup returns nothing for a situation you expected to match | Matching is on words of at least 3 letters in `claim`, `applies_when` and tags. Put the words people use for the situation in `applies_when` and `tags`. |
-| The hook adds nothing | `wisdom` is not on the hook's PATH (set `WISDOM_BIN`), or `WISDOM_HOOK_OFF=1` is set, or the command is not a commit, `gh pr create` or `gh pr merge`. |
+| The hook adds nothing | `wisdom` is not on the hook's PATH (set `WISDOM_BIN`), or `WISDOM_HOOK_OFF=1` is set, or the command is not a commit, `gh pr create` or `gh pr merge`, or the store is refused (below). |
+| `wisdom: error: the core/ fingerprint ... does not match the pinned ...; the store is refused` | `core/` changed since `WISDOM_CORE_FINGERPRINT` was pinned. If the change is yours, update the pin with `wisdom fingerprint`; if not, find out who edited the core (`git log core/` in the store). |

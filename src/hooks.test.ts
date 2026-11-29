@@ -38,10 +38,10 @@ beforeAll(async () => {
 });
 afterAll(() => { for (const d of [store, repo, plain]) rmSync(d, { recursive: true, force: true }); });
 
-function runHook(payload: unknown, env: Record<string, string> = {}, script = hook) {
+function runHook(payload: unknown, env: Record<string, string | undefined> = {}, script = hook) {
   const r = spawnSync(process.execPath, [script], {
     input: typeof payload === 'string' ? payload : JSON.stringify(payload),
-    env: { ...process.env, WISDOM_BIN: join(root, 'dist', 'cli.js'), WISDOM_DIR: store, WISDOM_TASK: 'hook-test', GIT_CEILING_DIRECTORIES: tmpdir(), ...env },
+    env: { ...process.env, WISDOM_BIN: join(root, 'dist', 'cli.js'), WISDOM_DIR: store, WISDOM_TASK: 'hook-test', WISDOM_CORE_FINGERPRINT: undefined, GIT_CEILING_DIRECTORIES: tmpdir(), ...env },
     encoding: 'utf-8',
   });
   return { code: r.status, out: r.stdout, err: r.stderr };
@@ -68,6 +68,13 @@ describe('examples/hooks/claude-code/wisdom-pretooluse.mjs', () => {
     expect(pointFor('gh pr merge 12 --squash')).toBe('merge');
     expect(pointFor('git status')).toBeNull();
     expect(pointFor('echo commit')).toBeNull();
+  });
+
+  it('adds nothing, and still exits 0, when the core fingerprint pin refuses the store', () => {
+    const r = runHook(bash('git commit -m "change one module"'), { WISDOM_CORE_FINGERPRINT: 'f'.repeat(64) });
+    expect(r.code).toBe(0);
+    expect(r.out).toBe('');
+    expect(logLines().at(-1)).toMatchObject({ role: 'hook', point: 'commit', returned: [], refused: 'core-fingerprint' });
   });
 
   it('prints nothing for a command that is not a decision point', () => {

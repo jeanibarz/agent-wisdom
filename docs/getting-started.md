@@ -86,13 +86,13 @@ updated: 2026-01-10
 Optional: the reasoning behind it.
 ```
 
-Then run `wisdom validate`. It tells you exactly what is missing. Start the entry as `candidate` (not served by `lookup`), and change it to `active` once the sources are in. The harder test of a draft is the opposite: if you cannot think of credible advice that points the other way, you have probably written a platitude. The [`agent-wisdom-write-entry`](../.claude/skills/agent-wisdom-write-entry/SKILL.md) skill walks you through it, and [entry-format.md](entry-format.md) lists every field.
+Then run `wisdom validate`. It tells you exactly what is missing. (Writing the file yourself is how a person starts a store. Once agents work with it, changes go through `wisdom apply` with an approval record instead; see [entry-format.md](entry-format.md#writing-an-entry-wisdom-apply).) Start the entry as `candidate` (not served by `lookup`), and change it to `active` once the sources are in. The harder test of a draft is the opposite: if you cannot think of credible advice that points the other way, you have probably written a platitude. The [`agent-wisdom-write-entry`](../.claude/skills/agent-wisdom-write-entry/SKILL.md) skill walks you through it, and [entry-format.md](entry-format.md) lists every field.
 
 ## What it deliberately does not do
 
 - It does not search by meaning, call a model, or touch the network.
 - It does not load advice at the start of a task. Advice is looked up at decision points.
-- It does not let agents write to the store (in this version): people write entries, agents read them.
+- It does not let anything change the store without an approval. The one write is `wisdom apply`, which needs an approval record (who approved, how, when, on what evidence) and logs it. The core layer is never written by any command; pin its fingerprint (`wisdom fingerprint`) and a hand edit to it makes every command refuse the store ([entry-format.md](entry-format.md#writing-an-entry-wisdom-apply)).
 - It does not rank advice by votes. An entry earns trust through its conditions and its independent sources.
 
 The reasons are in [rationale.md](rationale.md) and the binding list is in [requirements.md](requirements.md#6-non-goals-shall-not).

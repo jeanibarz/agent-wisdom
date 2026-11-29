@@ -57,9 +57,15 @@ Until one of those is observed, a database would be machinery without a demonstr
 
 The sibling project has none, deliberately: its entries are one line and nothing needs parsing. Here each entry is a YAML mapping with nested objects (`opposite`), lists of objects (`sources`), quoted strings and multi-line values. A hand-written parser for even a subset of that goes wrong in ways that surface only when a curator quotes a string a certain way, and a wrong parse silently changes what the agent is told. `yaml` is the maintained solution, has no dependencies of its own, and runs offline. The cost is small and the correctness risk it removes is real, so the rule is "one dependency, and nothing else without changing the requirement" ([DP-7](requirements.md#dp-7)).
 
-## Why the store is read-only to agents
+## Why agents write only through `wisdom apply`, and never the core
 
-An agent that can edit its own advice can launder a one-off mistake into a standing rule. Until the write path exists, only people write entries, and `lookup` is the only thing an agent can do with them. A write path with an approval record and a pinned fingerprint of the core layer is planned ([roadmap](requirements.md#roadmap-not-yet-requirements)); until it exists, the answer to "should the agent add this entry?" is "report it and let a person decide".
+An agent that can edit its own advice can launder a one-off mistake into a standing rule. Agents also often run with their permission checks bypassed, so "please do not edit these files" is a request, not a guarantee. The design answers with three layers of trust and one door ([DP-6](requirements.md#dp-6), [DP-11](requirements.md#dp-11)):
+
+- **The core never changes automatically.** No command writes it. A pinned sha256 of `core/` ([4.12](requirements.md#412-the-core-fingerprint)) makes every command refuse a store whose core has changed, so a silent edit becomes a visible refusal. Refusing is the safe failure: the agent proceeds without advice instead of with advice from a tampered core. `lookup` still exits 0 so a hook never breaks a task.
+- **Values and techniques change only with an approval record**, through `wisdom apply` ([4.13](requirements.md#413-wisdom-apply)). The record says who approved, how, when and on what evidence, and a value also needs passing value probes. `apply` checks the record's shape but does not judge the entry; the judging happens outside the tool, by a panel, an operator or a rule, and needs no model call inside it.
+- **Every write is audited.** `apply` validates the store as it would be after the write, writes atomically under a lock, and appends the approval with the hashes of the old and new file, then commits both when the store is a git repository. Because each line names the hash it replaced, an edit made outside `apply` shows as a break in that chain.
+
+The approval record does not name the entry it approves; the log binds the two through the hash of the bytes written. Keeping the record format small and fixed is what lets a later reviewer, human or automated, produce it without depending on this package's internals.
 
 ## Why "no match" is valid, and why at most three
 

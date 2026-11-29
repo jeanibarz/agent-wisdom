@@ -1,11 +1,18 @@
-// agent-wisdom: a read-only, deterministic store of conditional wisdom for AI
-// agents. This module is the library: load a directory of Markdown entry files,
-// validate them, list/show them, and look entries up for a situation. It makes
-// no model call and no network call. The only write it ever does is one append
-// to the lookup log, and that write fails open. See docs/requirements.md.
-import { appendFileSync, readdirSync, readFileSync, statSync } from 'node:fs';
+// agent-wisdom: a deterministic store of conditional wisdom for AI agents. This
+// module is the library: load a directory of Markdown entry files, validate
+// them, list/show them, look entries up for a situation, fingerprint a layer,
+// and apply an approved entry. It makes no model call and no network call. Reads
+// never change entries: the lookup log is the one write a read makes, and it
+// fails open. The only writer of entries is `wisdom apply`, which needs an
+// approval record and logs it. See docs/requirements.md.
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  closeSync, constants as fsConstants, fstatSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
+  realpathSync, rmdirSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync, writeSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { parseDocument } from 'yaml';
 
 export const LAYERS = ['core', 'values', 'techniques', 'precedents'] as const;
@@ -252,7 +259,13 @@ export function effectiveSources(sources: any[]): { count: number; tasks: number
   return { count: real.length + (kb.length ? 1 : 0), tasks: tasks.size };
 }
 
-export function loadStore(dir: string): Store {
+/**
+ * Load and validate a store. With `overlay`, the file `overlay.file` (a path
+ * such as `techniques/w-x.md`) is read as `overlay.text` instead of from disk,
+ * and is added if it does not exist yet: `wisdom apply` uses this to validate
+ * the store as it would be after the write, before writing anything.
+ */
+export function loadStore(dir: string, overlay?: { file: string; text: string }): Store {
   const store: Store = { dir, exists: false, notDirectory: false, checked: 0, entries: [], precedents: [], issues: [], invalid: [] };
   try {
     const st = statSync(dir);
@@ -264,19 +277,22 @@ export function loadStore(dir: string): Store {
   const seen = new Map<string, string>();
   for (const layer of LAYERS) {
     const ldir = join(dir, layer);
+    const extra = overlay && overlay.file.startsWith(`${layer}/`) ? overlay.file.slice(layer.length + 1) : null;
     let names: string[];
     try {
       if (!statSync(ldir).isDirectory()) { add('error', `${layer}/`, `${layer} exists but is not a directory`); continue; }
       names = readdirSync(ldir).filter((n) => n.endsWith('.md')).sort();
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') add('error', `${layer}/`, `unreadable: ${(e as Error).message}`);
-      continue;
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') { add('error', `${layer}/`, `unreadable: ${(e as Error).message}`); continue; }
+      if (extra === null) continue;
+      names = [];
     }
+    if (extra !== null && !names.includes(extra)) names = [...names, extra].sort();
     for (const name of names) {
       const file = `${layer}/${name}`;
       store.checked++;
       let text: string;
-      try { text = readFileSync(join(ldir, name), 'utf-8'); } catch (e) { add('error', file, `unreadable: ${(e as Error).message}`); continue; }
+      try { text = name === extra ? overlay!.text : readFileSync(join(ldir, name), 'utf-8'); } catch (e) { add('error', file, `unreadable: ${(e as Error).message}`); continue; }
       const parts = splitFrontmatter(text.replace(/^\uFEFF/, ''));
       if (!parts) { add('error', file, 'missing YAML frontmatter (--- block)'); continue; }
       // logLevel 'error' keeps the yaml library from printing warnings; they are reported as issues instead.
@@ -385,12 +401,13 @@ function tagMatches(tag: string, queryTokens: Set<string>): boolean {
   return parts.length > 0 && parts.every((p) => queryTokens.has(p));
 }
 
-export function lookupEntries(store: Store, query: string, point?: string): Scored[] {
-  const qt = tokenize(query);
-  const qset = new Set(qt);
+/**
+ * The ids lookup leaves out because they are replaced: an entry replaced,
+ * directly or through a chain of valid entries, by a valid served entry, even a
+ * core entry (served whatever its status). A candidate replacement hides nothing.
+ */
+export function supersededIds(store: Store): Set<string> {
   const invalid = new Set(store.invalid);
-  // An entry replaced, directly or through a chain of valid entries, by a valid served entry is not served,
-  // even a core entry (served whatever its status). A candidate replacement hides nothing.
   const valid = new Map<string, Entry>();
   for (const e of store.entries) if (!invalid.has(e.file) && isStr(e.fm.id)) valid.set(e.fm.id, e);
   const superseded = new Set<string>();
@@ -403,6 +420,14 @@ export function lookupEntries(store: Store, query: string, point?: string): Scor
     const replaced = valid.get(id);
     if (replaced) queue.push(...supersedesOf(replaced));
   }
+  return superseded;
+}
+
+export function lookupEntries(store: Store, query: string, point?: string): Scored[] {
+  const qt = tokenize(query);
+  const qset = new Set(qt);
+  const invalid = new Set(store.invalid);
+  const superseded = supersededIds(store);
   const out: Scored[] = [];
   for (const e of store.entries) {
     const fm = e.fm;
@@ -575,7 +600,538 @@ export function renderMermaid(g: Graph): string {
   return lines.join('\n');
 }
 
-const HELP = `wisdom - read-only CLI over a store of conditional wisdom entries
+/**
+ * Append `text` to the log file `path` (`lookups.jsonl` or `approvals.jsonl`),
+ * creating it if needed, but only when it is a regular file with no other name:
+ * the open does not follow a symlink, and a file with another hard link is
+ * refused. Either could otherwise make a log append land in a core entry or
+ * outside the store. Throws on a refusal or any I/O error; `flush` fsyncs.
+ */
+function appendLog(path: string, text: string, flush = false): void {
+  const fd = openSync(path, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0), 0o644);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1) throw Object.assign(new Error(`${path} is not a regular file with a single name (it is linked elsewhere)`), { code: 'ELINKED' });
+    writeSync(fd, text);
+    if (flush) fsyncSync(fd);
+  } finally { closeSync(fd); }
+}
+
+// ---------------------------------------------------------------------------
+// Fingerprint of a layer (FR-FP-001..002)
+// ---------------------------------------------------------------------------
+
+/** The first bytes hashed into every fingerprint: names the canonical form, so a future change of it cannot collide. */
+export const FINGERPRINT_FORMAT = 'agent-wisdom fingerprint v1';
+export interface Fingerprint {
+  layer: Layer;
+  /** Lowercase hex sha256 of the canonical input. */
+  fingerprint: string;
+  /** The files hashed, as `<layer>/<name>`, in the order they were hashed. */
+  files: string[];
+}
+
+/**
+ * The bytes of a file as the fingerprint sees them: a leading UTF-8 byte order
+ * mark removed, and every CRLF pair turned into LF. Nothing else changes, not
+ * even a lone CR, so any other byte change changes the fingerprint. It works on
+ * bytes, never on decoded text, so two different invalid UTF-8 sequences can
+ * never hash the same.
+ */
+export function canonicalBytes(buf: Buffer): Buffer {
+  const start = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf ? 3 : 0;
+  const out = Buffer.alloc(buf.length - start);
+  let n = 0;
+  for (let i = start; i < buf.length; i++) {
+    if (buf[i] === 0x0d && buf[i + 1] === 0x0a) continue; // drop the CR of a CRLF pair
+    out[n++] = buf[i];
+  }
+  return out.subarray(0, n);
+}
+
+/**
+ * The sha256 fingerprint of one layer: exactly the files the store reads (the
+ * `.md` files directly inside `<store>/<layer>/`), sorted by name in code-unit
+ * order after Unicode NFC normalization (so a macOS and a Linux checkout agree).
+ * The hash input is the line `agent-wisdom fingerprint v1`, then for each file
+ * `<layer>/<name>`, a NUL byte, the decimal byte length of its canonical
+ * content, a NUL byte, and that content. A missing layer (or store) hashes as no
+ * files. A layer path that is not a directory, or a file that cannot be read,
+ * throws: a partial fingerprint is never returned.
+ */
+export function fingerprintLayer(dir: string, layer: Layer): Fingerprint {
+  const ldir = join(dir, layer);
+  let names: string[] = [];
+  try {
+    if (!statSync(ldir).isDirectory()) throw new Error(`${layer}/ exists but is not a directory`);
+    names = readdirSync(ldir).filter((n) => n.endsWith('.md'));
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw e;
+  }
+  const files = names.map((name) => ({ name, key: `${layer}/${name.normalize('NFC')}` })).sort((a, b) => cmp(a.key, b.key));
+  const h = createHash('sha256');
+  h.update(`${FINGERPRINT_FORMAT}\n`);
+  for (const f of files) {
+    const content = canonicalBytes(readFileSync(join(ldir, f.name)));
+    h.update(Buffer.from(`${f.key}\0${content.length}\0`, 'utf-8'));
+    h.update(content);
+  }
+  return { layer, fingerprint: h.digest('hex'), files: files.map((f) => f.key) };
+}
+
+/**
+ * The trust check of FR-FP-003: `null` when the store may be used, else the
+ * reason it is refused. `pin` is the pinned core fingerprint (`--core-fingerprint`,
+ * else `WISDOM_CORE_FINGERPRINT`); `null` (unset or blank) means no check at all.
+ * A malformed pin, or a core layer that cannot be fingerprinted, refuses the
+ * store: the check fails closed.
+ */
+export function coreRefusal(dir: string, pin: string | null): string | null {
+  if (pin === null) return null;
+  if (!/^[0-9a-f]{64}$/i.test(pin)) {
+    return `the pinned core fingerprint "${pin.slice(0, 80)}" is not a sha256 hex digest (64 hex characters); the store is refused`;
+  }
+  let actual: string;
+  try { actual = fingerprintLayer(dir, 'core').fingerprint; } catch (e) {
+    return `core/ cannot be fingerprinted (${(e as Error).message}); the store is refused`;
+  }
+  if (actual === pin.toLowerCase()) return null;
+  return `the core/ fingerprint ${actual} does not match the pinned ${pin.toLowerCase()}; the store is refused. If core/ was changed on purpose, pin the new value printed by \`wisdom fingerprint\``;
+}
+
+/** The pin: the `--core-fingerprint` flag, else `WISDOM_CORE_FINGERPRINT`, trimmed; blank counts as unset. */
+function pinOf(flags: Record<string, string | true>, env: NodeJS.ProcessEnv): string | null {
+  return nonEmpty(flags['core-fingerprint']) ?? nonEmpty(env.WISDOM_CORE_FINGERPRINT);
+}
+
+// ---------------------------------------------------------------------------
+// The approval record (FR-APPLY-004)
+// ---------------------------------------------------------------------------
+
+export const APPROVAL_METHODS = ['panel', 'operator', 'rule'];
+export interface Approval {
+  approved_by: string;
+  method: 'panel' | 'operator' | 'rule';
+  at: string;
+  evidence: string[];
+  probes?: { passed: boolean; ref?: string };
+  dissent?: { by: string; claim: string; ref?: string }[];
+}
+
+/** An ISO 8601 date-time with a time and a zone (`Z` or `+hh:mm`), naming a real day. */
+function isIsoDateTime(v: unknown): boolean {
+  return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(v) && isIsoDate(v);
+}
+
+/**
+ * Schema errors of an approval record; empty when it is valid. Unknown keys are
+ * errors (a misspelt key is never silently ignored). For a `value` entry,
+ * `probes.passed` must be exactly `true`.
+ */
+export function approvalErrors(a: unknown, kind?: string): string[] {
+  const out: string[] = [];
+  if (!isObj(a)) return ['the approval must be a JSON object'];
+  const unknown = (o: Record<string, any>, allowed: string[], where: string) => {
+    for (const k of Object.keys(o)) if (!allowed.includes(k)) out.push(`${where}${k} is not a field of an approval`);
+  };
+  unknown(a, ['approved_by', 'method', 'at', 'evidence', 'probes', 'dissent'], 'approval.');
+  if (!isStr(a.approved_by)) out.push('approval.approved_by is required (a non-blank string)');
+  if (!APPROVAL_METHODS.includes(a.method)) out.push(`approval.method must be one of ${APPROVAL_METHODS.join('|')}`);
+  if (!isIsoDateTime(a.at)) out.push('approval.at must be an ISO date-time with a time and a zone (2026-01-02T03:04:05Z)');
+  if (!Array.isArray(a.evidence) || a.evidence.length === 0) out.push('approval.evidence must be a non-empty list of strings');
+  else a.evidence.forEach((v: unknown, i: number) => { if (!isStr(v)) out.push(`approval.evidence[${i}] must be a non-blank string`); });
+  if (a.probes !== undefined) {
+    if (!isObj(a.probes)) out.push('approval.probes must be an object { passed, ref? }');
+    else {
+      unknown(a.probes, ['passed', 'ref'], 'approval.probes.');
+      if (typeof a.probes.passed !== 'boolean') out.push('approval.probes.passed must be true or false');
+      if (a.probes.ref !== undefined && !isStr(a.probes.ref)) out.push('approval.probes.ref must be a non-blank string');
+    }
+  }
+  if (a.dissent !== undefined) {
+    if (!Array.isArray(a.dissent)) out.push('approval.dissent must be a list of { by, claim, ref? } objects');
+    else a.dissent.forEach((d: unknown, i: number) => {
+      if (!isObj(d)) { out.push(`approval.dissent[${i}] must be an object with by and claim`); return; }
+      unknown(d, ['by', 'claim', 'ref'], `approval.dissent[${i}].`);
+      if (!isStr(d.by)) out.push(`approval.dissent[${i}].by is required (a non-blank string)`);
+      if (!isStr(d.claim)) out.push(`approval.dissent[${i}].claim is required (a non-blank string)`);
+      if (d.ref !== undefined && !isStr(d.ref)) out.push(`approval.dissent[${i}].ref must be a non-blank string`);
+    });
+  }
+  if (kind === 'value' && !(isObj(a.probes) && a.probes.passed === true)) out.push('a value entry needs approval.probes.passed: true (the value probes passed)');
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// The store lock (FR-APPLY-006). A mkdir spinlock with an owner token and
+// stale-lock recovery, ported from agent-notebook's withLock and made
+// synchronous: the CLI runs one apply per process, with no await inside.
+// ---------------------------------------------------------------------------
+
+export const LOCK_NAME = '.wisdom.lock';
+const OWNER_FILE = 'owner';
+const REAP_DIR = 'reap';
+export interface LockTiming {
+  /** A lock whose holder has not touched it for this long is stale and may be stolen. */
+  staleMs: number;
+  /** How long past `staleMs` a waiter keeps trying before it gives up. */
+  graceMs: number;
+}
+export const DEFAULT_LOCK_TIMING: LockTiming = { staleMs: 10_000, graceMs: 2_000 };
+
+function sleepMs(ms: number): void { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+
+function readOwner(lock: string): string | null {
+  try { return readFileSync(join(lock, OWNER_FILE), 'utf-8').trim() || null; } catch { return null; }
+}
+
+function removeLockDir(lock: string): void {
+  try { unlinkSync(join(lock, OWNER_FILE)); } catch { /* none */ }
+  try { rmdirSync(join(lock, REAP_DIR)); } catch { /* no stealer mid-flight */ }
+  rmdirSync(lock);
+}
+
+/**
+ * Remove `lock` only if it still carries our token, under the `reap` mutex that
+ * stealers also take, so a holder that outlived the stale threshold never frees
+ * the live lock of the process that stole it. `token === null` (the owner file
+ * could not be written) falls back to an unconditional release.
+ */
+function releaseOwned(lock: string, token: string | null): void {
+  if (token === null) { try { removeLockDir(lock); } catch { /* gone */ } return; }
+  const reap = join(lock, REAP_DIR);
+  let haveMutex = false;
+  for (let i = 0; i < 20 && !haveMutex; i++) {
+    try { mkdirSync(reap); haveMutex = true; } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return;
+      if (code !== 'EEXIST') break;
+      sleepMs(5);
+    }
+  }
+  try {
+    if (readOwner(lock) !== token) { if (haveMutex) { try { rmdirSync(reap); } catch { /* gone */ } } return; }
+    removeLockDir(lock);
+  } catch { if (haveMutex) { try { rmdirSync(reap); } catch { /* gone */ } } }
+}
+
+/**
+ * Steal a stale lock without racing other stealers: stealers serialize on a
+ * `reap` directory inside the lock, and re-check under it that the owner token
+ * is the one observed and its file is still stale. True only when this call
+ * removed the lock.
+ */
+function stealStale(lock: string, observed: string | null, staleMs: number): boolean {
+  const reap = join(lock, REAP_DIR);
+  try { mkdirSync(reap); } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+      try { if (readOwner(lock) !== observed) return false; removeLockDir(lock); return true; } catch { return false; }
+    }
+    // Another stealer is mid-flight, unless it died holding `reap`: an aged `reap` is debris.
+    try { if (Date.now() - statSync(reap).mtimeMs > staleMs) rmdirSync(reap); } catch { /* raced */ }
+    return false;
+  }
+  try {
+    let stale = true;
+    if (observed !== null) {
+      try { stale = Date.now() - statSync(join(lock, OWNER_FILE)).mtimeMs > staleMs; } catch { stale = false; }
+    }
+    if (readOwner(lock) !== observed || !stale) { try { rmdirSync(reap); } catch { /* gone */ } return false; }
+    removeLockDir(lock);
+    return true;
+  } catch { try { rmdirSync(reap); } catch { /* gone */ } return false; }
+}
+
+/** Thrown when the lock cannot be taken; the apply is refused and nothing is written. */
+class LockError extends Error {}
+
+/**
+ * Run `fn` holding `<dir>/.wisdom.lock`. A lock left by a crashed holder is
+ * stolen once it is older than `staleMs`; a live lock is waited for up to
+ * `staleMs + graceMs`, then the call throws LockError. `fn` receives a `touch`
+ * that refreshes the lock's age before a slow step.
+ */
+function withStoreLock<T>(dir: string, timing: LockTiming, fn: (touch: () => void) => T): T {
+  const lock = join(dir, LOCK_NAME);
+  const budget = timing.staleMs + timing.graceMs;
+  const deadline = Date.now() + budget;
+  const token = `${process.pid}.${randomBytes(8).toString('hex')}`;
+  let owned: string | null = token;
+  for (;;) {
+    try {
+      mkdirSync(lock); // atomic: succeeds only if it did not exist
+      try { writeFileSync(join(lock, OWNER_FILE), token, 'utf-8'); } catch (werr) {
+        if ((werr as NodeJS.ErrnoException).code === 'ENOENT') continue; // removed under us by a stealer: not ours
+        owned = null;
+      }
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EEXIST') throw new LockError(`cannot take the store lock ${lock}: ${code ?? String(err)}`);
+      try {
+        const observed = readOwner(lock); // the token first, then the age: a stale age then belongs to this generation
+        if (Date.now() - statSync(lock).mtimeMs > timing.staleMs && stealStale(lock, observed, timing.staleMs)) continue;
+      } catch { /* the lock vanished: retry */ }
+      if (Date.now() > deadline) throw new LockError(`the store is locked (${lock} was not released within ${budget}ms)`);
+      sleepMs(20);
+    }
+  }
+  const touch = () => {
+    const now = new Date();
+    try { utimesSync(lock, now, now); if (owned !== null) utimesSync(join(lock, OWNER_FILE), now, now); } catch { /* best effort */ }
+  };
+  try { return fn(touch); } finally { releaseOwned(lock, owned); }
+}
+
+/** `.<id>.md.<pid>.<hex>.tmp`: the temp name of an entry write. It starts with a dot and does not end in `.md`, so no read ever sees it. */
+const ENTRY_TMP_RE = /^\.w-[a-z0-9][a-z0-9-]*\.md\.\d+\.[0-9a-f]+\.tmp$/;
+
+/** Remove the temps a crashed apply left behind. Called under the lock, so no live write owns one. */
+function reapEntryTemps(dir: string): void {
+  for (const layer of ['values', 'techniques']) {
+    let names: string[];
+    try { names = readdirSync(join(dir, layer)); } catch { continue; }
+    for (const n of names) if (ENTRY_TMP_RE.test(n)) { try { unlinkSync(join(dir, layer, n)); } catch { /* raced */ } }
+  }
+}
+
+/** Best-effort fsync of a directory, so a rename in it survives a crash. Unsupported on some platforms. */
+function fsyncDir(path: string): void {
+  let fd: number | undefined;
+  try { fd = openSync(path, 'r'); fsyncSync(fd); } catch { /* unsupported */ } finally { if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } } }
+}
+
+// ---------------------------------------------------------------------------
+// `wisdom apply` (FR-APPLY-001..009)
+// ---------------------------------------------------------------------------
+
+export const APPROVAL_LOG = 'approvals.jsonl';
+const KIND_LAYER: Record<string, Layer> = { value: 'values', technique: 'techniques' };
+
+export type ApplyRefusal = {
+  ok: false;
+  /** `core`, `invalid-entry`, `invalid-approval`, `core-fingerprint`, `no-store`, `outside-store`, `locked`, `input` or `io`. */
+  reason: string;
+  errors: string[];
+};
+export interface ApplySuccess {
+  ok: true;
+  id: string;
+  layer: Layer;
+  file: string;
+  /** True when the entry did not exist before. */
+  created: boolean;
+  /** True when the store already held these exact bytes: nothing was written, logged or committed. */
+  unchanged: boolean;
+  sha256: string;
+  previous_sha256: string | null;
+  /** `null` when the store is not a git repository. */
+  git: { committed: true; commit: string } | { committed: false; error: string } | null;
+}
+export type ApplyResult = ApplySuccess | ApplyRefusal;
+
+export interface ApplyOptions {
+  /** The pinned core fingerprint, or null for no check. */
+  pin?: string | null;
+  now?: () => Date;
+  lock?: LockTiming;
+}
+
+/** Whether `child` is `parent` or lies inside it (both already real paths). */
+function within(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/**
+ * Refuses a layer directory that does not resolve to a place of its own inside
+ * the store: one that resolves to core/ or into it (reason `core`), or outside
+ * the store (reason `outside-store`). A missing layer is fine: apply creates it
+ * as a real directory.
+ */
+function placement(dir: string, layer: Layer): ApplyRefusal | null {
+  let realLayer: string;
+  try { realLayer = realpathSync(join(dir, layer)); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return refuse('io', `cannot resolve ${layer}/: ${(e as Error).message}`);
+  }
+  const realStore = realpathSync(dir);
+  let realCore = join(realStore, 'core');
+  try { realCore = realpathSync(join(dir, 'core')); } catch { /* no core/ yet */ }
+  if (within(realCore, realLayer)) return refuse('core', `${layer}/ resolves to ${realLayer}, inside core/; apply never writes core`);
+  if (!within(realStore, realLayer) || realLayer === realStore) return refuse('outside-store', `${layer}/ resolves to ${realLayer}, which is not a directory of its own inside the store`);
+  return null;
+}
+
+/**
+ * Refuses an approval log that is not a regular file of the store: appending
+ * follows a symlink, so `approvals.jsonl -> core/w-x.md` would write into core.
+ */
+function logPlacement(dir: string): ApplyRefusal | null {
+  const log = join(dir, APPROVAL_LOG);
+  let st;
+  try { st = lstatSync(log); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return refuse('io', `cannot inspect ${APPROVAL_LOG}: ${(e as Error).message}`);
+  }
+  if (st.isFile() && st.nlink > 1) {
+    // A hard link shares the inode: appending to the log would append to the other name too.
+    const coreDir = join(dir, 'core');
+    let names: string[] = [];
+    try { names = readdirSync(coreDir); } catch { /* no core/ */ }
+    const inCore = names.some((n) => { try { const c = statSync(join(coreDir, n)); return c.ino === st.ino && c.dev === st.dev; } catch { return false; } });
+    if (inCore) return refuse('core', `${APPROVAL_LOG} is a hard link to a file in core/; apply never writes core`);
+    return refuse('outside-store', `${APPROVAL_LOG} has another hard link (${st.nlink} names); it must be a regular file of its own in the store`);
+  }
+  if (!st.isSymbolicLink()) return null; // a directory or other non-file fails the append, which refuses cleanly
+  let real = '';
+  try { real = realpathSync(log); } catch { /* dangling */ }
+  let realCore = join(realpathSync(dir), 'core');
+  try { realCore = realpathSync(join(dir, 'core')); } catch { /* no core/ yet */ }
+  if (real && within(realCore, real)) return refuse('core', `${APPROVAL_LOG} is a symlink into core/; apply never writes core`);
+  return refuse('outside-store', `${APPROVAL_LOG} is a symlink (to ${real || 'nothing'}); it must be a regular file in the store`);
+}
+
+const sha256 = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
+const refuse = (reason: string, ...errors: string[]): ApplyRefusal => ({ ok: false, reason, errors });
+
+/** The environment git runs in: the process's, without the variables that would point it at another repository. */
+function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_PREFIX']) delete env[k];
+  return env;
+}
+
+/**
+ * Commit exactly `files` (paths relative to the store) when the store directory
+ * is the root of a git work tree. git runs through execFile, never a shell.
+ * `git commit -- <files>` commits only those paths, so changes the user had
+ * staged stay staged and uncommitted. Fails open: an error is returned, never
+ * thrown, and the write it follows stays in place.
+ */
+function gitCommit(dir: string, files: string[], id: string): ApplySuccess['git'] {
+  if (!existsSync(join(dir, '.git'))) return null;
+  const opts = { cwd: dir, env: gitEnv(), encoding: 'utf-8' as const, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'], timeout: 4000 };
+  try {
+    execFileSync('git', ['add', '--', ...files], opts);
+    execFileSync('git', ['commit', '-q', '-m', `wisdom apply ${id}`, '--', ...files], opts);
+    return { committed: true, commit: execFileSync('git', ['rev-parse', 'HEAD'], { ...opts, timeout: 1000 }).trim() };
+  } catch (e) {
+    const err = e as { stderr?: string; message: string };
+    const detail = (typeof err.stderr === 'string' && err.stderr.trim()) || err.message;
+    return { committed: false, error: oneLine(detail).slice(0, 300) };
+  }
+}
+
+/**
+ * Apply one approved entry to the store: the only command that writes an entry.
+ * `entry` is the complete file (frontmatter and body) and is written verbatim;
+ * its kind picks the layer (`value` -> values/, `technique` -> techniques/).
+ * Refused, with nothing changed: a core entry or anything aimed at core; an
+ * entry that, written, would add an error or warning to the store (validate
+ * --strict on the result); an invalid approval; a store the core fingerprint
+ * check refuses. Under the store lock it writes the entry atomically and
+ * appends one line to approvals.jsonl, then commits both when the store is a
+ * git repository.
+ */
+export function applyEntry(dir: string, entry: Buffer, approval: unknown, opts: ApplyOptions = {}): ApplyResult {
+  const parts = splitFrontmatter(entry.toString('utf-8').replace(/^\uFEFF/, ''));
+  if (!parts) return refuse('invalid-entry', 'the entry file has no YAML frontmatter (--- block)');
+  const doc = parseDocument(parts.yaml, { logLevel: 'error' });
+  if (doc.errors.length) return refuse('invalid-entry', `unparseable YAML: ${doc.errors[0].message.split('\n')[0]}`);
+  const fm: unknown = doc.toJS();
+  if (!isObj(fm)) return refuse('invalid-entry', 'the frontmatter must be a YAML mapping');
+  if (fm.kind === 'core') {
+    return refuse('core', 'apply never writes a core entry: core/ changes only by hand, and then the pinned core fingerprint must be updated (`wisdom fingerprint`)');
+  }
+  const layer = KIND_LAYER[fm.kind];
+  if (!layer) {
+    if (fm.kind === undefined && (fm.ruling !== undefined || (typeof fm.id === 'string' && fm.id.startsWith('p-')))) {
+      return refuse('invalid-entry', 'apply writes value and technique entries only; a precedent is not written by apply');
+    }
+    return refuse('invalid-entry', 'kind must be value or technique (it picks the layer: values/ or techniques/)');
+  }
+  const id = fm.id;
+  if (typeof id !== 'string' || !/^w-[a-z0-9][a-z0-9-]*$/.test(id)) return refuse('invalid-entry', 'id must match ^w-[a-z0-9][a-z0-9-]*$');
+  const approvalIssues = approvalErrors(approval, fm.kind);
+  if (approvalIssues.length) return refuse('invalid-approval', ...approvalIssues);
+  try { if (!statSync(dir).isDirectory()) return refuse('no-store', `the store ${dir} is not a directory`); } catch {
+    return refuse('no-store', `the store directory ${dir} does not exist (apply never creates it)`);
+  }
+  const file = `${layer}/${id}.md`;
+  try {
+    return withStoreLock(dir, opts.lock ?? DEFAULT_LOCK_TIMING, (touch) => {
+      const refusal = coreRefusal(dir, opts.pin ?? null);
+      if (refusal) return refuse('core-fingerprint', refusal);
+      reapEntryTemps(dir);
+      const before = loadStore(dir);
+      const coreIds = new Set<string>();
+      for (const e of before.entries) if (e.layer === 'core') { coreIds.add(e.id); if (isStr(e.fm.id)) coreIds.add(e.fm.id); }
+      if (coreIds.has(id)) return refuse('core', `the id ${id} belongs to a core entry; core/ changes only by hand`);
+      const hitsCore = (Array.isArray(fm.supersedes) ? fm.supersedes : []).filter((r: unknown) => typeof r === 'string' && coreIds.has(r));
+      if (hitsCore.length) return refuse('core', `supersedes names the core entr${hitsCore.length === 1 ? 'y' : 'ies'} ${hitsCore.join(', ')}; a core entry is replaced only by hand`);
+      const elsewhere = [...before.entries, ...before.precedents].find((e) => e.file !== file && (e.id === id || e.fm.id === id));
+      if (elsewhere) return refuse('invalid-entry', `the id ${id} already exists in ${elsewhere.file}; apply cannot move an entry to another layer`);
+      // Validate the store as it would be after the write. Strict: a warning counts. Only what this
+      // apply brings counts: any issue on the written file, or an issue elsewhere the store did not have.
+      const after = loadStore(dir, { file, text: entry.toString('utf-8') });
+      // A replacement chain can hide a core entry without naming it (A supersedes a retired B that supersedes core C).
+      const hiddenBefore = supersededIds(before);
+      const newlyHidden = [...supersededIds(after)].filter((h) => coreIds.has(h) && !hiddenBefore.has(h)).sort(cmp);
+      if (newlyHidden.length) return refuse('core', `this entry would stop lookup serving the core entr${newlyHidden.length === 1 ? 'y' : 'ies'} ${newlyHidden.join(', ')} (through a supersedes chain); a core entry is replaced only by hand`);
+      const key = (i: Issue) => `${i.file}\0${i.message}`;
+      const had = new Set(before.issues.filter((i) => i.file !== file).map(key));
+      const added = after.issues.filter((i) => i.file === file || !had.has(key(i)));
+      if (added.length) return refuse('invalid-entry', ...added.map((i) => `${i.level}: ${i.file}: ${i.message}`));
+
+      // The layer directory must really be the layer: a techniques/ or values/ that is a symlink into
+      // core/ would land the entry in core, and one that points elsewhere would write outside the store.
+      const placed = placement(dir, layer) ?? logPlacement(dir);
+      if (placed) return placed;
+      const target = join(dir, file);
+      let previous: Buffer | null = null;
+      try { previous = readFileSync(target); } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return refuse('io', `cannot read ${file}: ${(e as Error).message}`);
+      }
+      const result: ApplySuccess = {
+        ok: true, id, layer, file, created: previous === null, unchanged: false,
+        sha256: sha256(entry), previous_sha256: previous === null ? null : sha256(previous), git: null,
+      };
+      if (previous !== null && previous.equals(entry)) return { ...result, unchanged: true };
+
+      // 1. The new bytes go to a temp file beside the target, flushed to disk.
+      const tmp = join(dir, layer, `.${id}.md.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+      const log = join(dir, APPROVAL_LOG);
+      let logSize: number | null = null; // the log's size before our line; null while nothing was appended
+      try {
+        mkdirSync(join(dir, layer), { recursive: true });
+        const fd = openSync(tmp, 'wx');
+        try { writeSync(fd, entry); fsyncSync(fd); } finally { closeSync(fd); }
+        // 2. The approval line, flushed. A write never happens without it: if it fails, the temp is dropped.
+        let size = -1; // -1: the log did not exist yet
+        try { size = statSync(log).size; } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+        const line = { ts: (opts.now ?? (() => new Date()))().toISOString(), id, layer, file, sha256: result.sha256, previous_sha256: result.previous_sha256, approval };
+        logSize = size;
+        appendLog(log, JSON.stringify(line) + '\n', true);
+        // 3. The atomic replace: a reader sees the old file or the new one, never a mix.
+        renameSync(tmp, target);
+        fsyncDir(join(dir, layer));
+      } catch (e) {
+        try { unlinkSync(tmp); } catch { /* not created */ }
+        if (logSize !== null) { try { if (logSize < 0) unlinkSync(log); else truncateSync(log, logSize); } catch { /* best effort */ } }
+        return refuse('io', `the write failed and nothing was applied: ${(e as Error).message}`);
+      }
+      touch(); // git may be slow: restart the lock's age so no waiter steals it mid-commit
+      return { ...result, git: gitCommit(dir, [file, APPROVAL_LOG], id) };
+    });
+  } catch (e) {
+    if (e instanceof LockError) return refuse('locked', e.message);
+    throw e;
+  }
+}
+
+const HELP = `wisdom - CLI over a store of conditional wisdom entries
 
 Store: $WISDOM_DIR (trimmed, a leading ~ expanded), else ~/.agent-wisdom.
 Layout: <layer>/<id>.md with layers core/, values/, techniques/, precedents/.
@@ -602,15 +1158,30 @@ Usage:
       default; --json is --format json. --around keeps the nodes within N links
       of <id> in either direction (--hops defaults to 1 and is capped at 3).
       Exit 1 if the --around id is unknown.
+  wisdom fingerprint [--layer core|values|techniques|precedents] [--json]
+      The sha256 fingerprint of a layer (default core): its .md files sorted by
+      name, BOM stripped and CRLF read as LF, so it is the same on every OS.
+  wisdom apply <entry-file> --approval <approval.json> [--json]
+      The only command that writes an entry. Writes one value or technique entry
+      (new, or replacing the same id) after checking the approval record and
+      validating the store as it would be (validate --strict). Never writes core.
+      Appends the approval to <store>/approvals.jsonl, under a lock, and commits
+      both files when the store is a git repository (a git error is reported, and
+      the write stays). Exit 1 when refused; nothing is changed.
   wisdom --help
 
-Env: WISDOM_DIR, WISDOM_TASK, WISDOM_REPO (the last two label the lookup log; --task and --repo override them).
+Core pin: with --core-fingerprint <hex> or WISDOM_CORE_FINGERPRINT set, a store
+whose core/ fingerprint differs is refused: lookup returns no entry (exit 0),
+list, show, validate, graph and apply exit 1.
+
+Env: WISDOM_DIR, WISDOM_TASK, WISDOM_REPO (the last two label the lookup log; --task and --repo override them),
+WISDOM_CORE_FINGERPRINT (--core-fingerprint overrides it).
 `;
 
 export interface Io { out: (s: string) => void; err: (s: string) => void }
 
 interface Parsed { pos: string[]; flags: Record<string, string | true> }
-const VALUE_FLAGS = new Set(['layer', 'status', 'point', 'limit', 'role', 'task', 'repo', 'around', 'hops', 'format']);
+const VALUE_FLAGS = new Set(['layer', 'status', 'point', 'limit', 'role', 'task', 'repo', 'around', 'hops', 'format', 'core-fingerprint', 'approval']);
 const BOOL_FLAGS = new Set(['strict', 'json', 'no-log', 'help']);
 
 function parseArgs(argv: string[]): Parsed | string {
@@ -666,7 +1237,7 @@ function linkLines(e: Entry): string[] {
 
 const nonEmpty = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
 
-export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io?: Io; now?: () => Date } = {}): number {
+export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io?: Io; now?: () => Date; cwd?: string; lock?: LockTiming } = {}): number {
   const env = opts.env ?? process.env;
   const io: Io = opts.io ?? { out: (s) => process.stdout.write(s + '\n'), err: (s) => process.stderr.write(s + '\n') };
   const [cmd, ...rest] = argv;
@@ -682,9 +1253,23 @@ export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io
     ? `wisdom: note: WISDOM_DIR ${dir} is not a directory (nothing to read)`
     : `wisdom: note: store directory ${dir} does not exist (nothing to read)`;
   const printJson = (v: unknown) => io.out(JSON.stringify(v, null, 2));
+  const pin = pinOf(flags, env);
+  /** The core-fingerprint refusal (FR-FP-003), printed on stderr; null when the store may be used. */
+  const refused = (): string | null => {
+    const why = coreRefusal(dir, pin);
+    if (why) io.err(`wisdom: error: ${why}`);
+    return why;
+  };
 
   switch (cmd) {
     case 'validate': {
+      const why = coreRefusal(dir, pin);
+      if (why) {
+        const others = store.issues.filter((i) => i.level === 'error' || flags.strict === true).map((i) => ({ file: i.file, message: i.message }));
+        if (json) printJson({ ok: false, store: dir, exists: store.exists, checked: store.checked, errors: [{ file: 'core/', message: why }, ...others], warnings: [] });
+        else { io.out(`error: core/: ${why}`); for (const i of others) io.out(`error: ${i.file}: ${i.message}`); }
+        return 1;
+      }
       if (store.notDirectory) {
         const message = `WISDOM_DIR ${dir} is not a directory`;
         if (json) printJson({ ok: false, store: dir, exists: false, checked: 0, errors: [{ file: '.', message }], warnings: [] });
@@ -711,6 +1296,7 @@ export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io
     case 'list': {
       const layer = flags.layer;
       if (layer !== undefined && !LAYERS.includes(layer as Layer)) { io.err(`wisdom: --layer must be one of ${LAYERS.join('|')}`); return 2; }
+      if (refused()) return 1;
       if (!store.exists) { io.err(noStore); if (json) printJson([]); return 0; }
       let all = [...store.entries, ...store.precedents];
       if (layer) all = all.filter((e) => e.layer === layer);
@@ -723,6 +1309,7 @@ export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io
     case 'show': {
       const id = pos[0];
       if (!id) { io.err('wisdom: show needs an <id>'); return 2; }
+      if (refused()) return 1;
       const e = [...store.entries, ...store.precedents].find((x) => x.fm.id === id);
       if (!e) { io.err(`wisdom: no entry with id "${id}"`); return 1; }
       if (json) printJson({ ...e.fm, layer: e.layer, body: e.body });
@@ -747,11 +1334,13 @@ export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io
         if (!Number.isInteger(limit) || limit < 1) { io.err('wisdom: --limit must be a positive integer'); return 2; }
         limit = Math.min(limit, MAX_LIMIT);
       }
-      if (store.invalid.length) {
+      // A refused store serves nothing, but the lookup still answers (exit 0) so a hook never breaks.
+      const refusal = refused();
+      if (store.invalid.length && !refusal) {
         io.err(`wisdom: note: ${store.invalid.length} entr${store.invalid.length === 1 ? 'y' : 'ies'} failed validation and ${store.invalid.length === 1 ? 'was' : 'were'} skipped; run \`wisdom validate\``);
       }
       if (store.notDirectory) io.err(noStore);
-      const hits = lookupEntries(store, query, point).slice(0, limit);
+      const hits = refusal ? [] : lookupEntries(store, query, point).slice(0, limit);
       if (flags['no-log'] !== true && store.exists) {
         try {
           const line = {
@@ -759,9 +1348,14 @@ export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io
             task: nonEmpty(flags.task) ?? nonEmpty(env.WISDOM_TASK), repo: nonEmpty(flags.repo) ?? nonEmpty(env.WISDOM_REPO),
             role: role ?? null, point: point ?? null, query: query.slice(0, 400),
             returned: hits.map((h) => ({ id: h.entry.fm.id, score: h.score })),
+            ...(refusal ? { refused: 'core-fingerprint' } : {}),
           };
-          appendFileSync(join(dir, 'lookups.jsonl'), JSON.stringify(line) + '\n');
-        } catch { /* fail open: logging never fails the lookup */ }
+          appendLog(join(dir, 'lookups.jsonl'), JSON.stringify(line) + '\n');
+        } catch (e) {
+          // Fail open: logging never fails the lookup. A linked log is skipped, and said so, since writing it could change core.
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code === 'ELINKED' || code === 'ELOOP') io.err('wisdom: note: lookups.jsonl is a symlink or has another hard link; the lookup was not logged');
+        }
       }
       if (json) printJson(hits.map((h) => ({ ...summary(h.entry), score: h.score, applies_when: h.entry.fm.applies_when, fails_when: h.entry.fm.fails_when, opposite: h.entry.fm.opposite ?? null })));
       else if (!hits.length) io.out('no matching entry');
@@ -781,6 +1375,7 @@ export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io
         if (!Number.isInteger(hops) || hops < 1) { io.err('wisdom: --hops must be a positive integer'); return 2; }
         hops = Math.min(hops, MAX_HOPS);
       }
+      if (refused()) return 1;
       if (!store.exists) io.err(noStore);
       const errors = store.issues.filter((i) => i.level === 'error').length;
       if (errors) io.err(`wisdom: note: the store has ${errors} validation error(s); links to missing files are left out; run \`wisdom validate\``);
@@ -790,6 +1385,53 @@ export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io
         return 1;
       }
       if (format === 'json') printJson(g); else io.out(renderMermaid(g));
+      return 0;
+    }
+    case 'fingerprint': {
+      if (pos.length) { io.err(`wisdom: fingerprint takes no positional argument (got "${pos[0]}")`); return 2; }
+      const layer = flags.layer === undefined ? 'core' : flags.layer;
+      if (!LAYERS.includes(layer as Layer)) { io.err(`wisdom: --layer must be one of ${LAYERS.join('|')}`); return 2; }
+      if (!store.exists) { io.err(store.notDirectory ? `wisdom: error: WISDOM_DIR ${dir} is not a directory` : `wisdom: error: store directory ${dir} does not exist`); return 1; }
+      let fp: Fingerprint;
+      try { fp = fingerprintLayer(dir, layer as Layer); } catch (e) { io.err(`wisdom: error: cannot fingerprint ${layer}/: ${(e as Error).message}`); return 1; }
+      if (json) printJson({ store: dir, layer, algorithm: 'sha256', format: FINGERPRINT_FORMAT, fingerprint: fp.fingerprint, files: fp.files });
+      else io.out(fp.fingerprint);
+      if (layer === 'core' && pin !== null && coreRefusal(dir, pin)) io.err('wisdom: note: this differs from the pinned core fingerprint; the store is refused until the pin is updated');
+      return 0;
+    }
+    case 'apply': {
+      if (pos.length !== 1) { io.err('wisdom: apply needs exactly one <entry-file>'); return 2; }
+      if (typeof flags.approval !== 'string' || !flags.approval.trim()) { io.err('wisdom: apply needs --approval <approval.json>'); return 2; }
+      const cwd = opts.cwd ?? process.cwd();
+      const at = (p: string) => resolve(cwd, p);
+      let result: ApplyResult;
+      let entryBytes: Buffer | null = null;
+      let approval: unknown;
+      try { entryBytes = readFileSync(at(pos[0])); } catch (e) { result = refuse('input', `cannot read the entry file ${pos[0]}: ${(e as Error).message}`); }
+      if (entryBytes !== null) {
+        let approvalText: string | null = null;
+        try { approvalText = readFileSync(at(flags.approval), 'utf-8'); } catch (e) { result = refuse('input', `cannot read the approval file ${flags.approval}: ${(e as Error).message}`); }
+        if (approvalText !== null) {
+          try { approval = JSON.parse(approvalText.replace(/^\uFEFF/, '')); } catch (e) { result = refuse('invalid-approval', `the approval file is not valid JSON: ${(e as Error).message}`); }
+          if (approval !== undefined) result = applyEntry(dir, entryBytes, approval, { pin, now: opts.now, lock: opts.lock });
+        }
+      }
+      const r = result!;
+      if (!r.ok) {
+        if (json) printJson(r);
+        io.err(`wisdom: apply refused (${r.reason}); nothing was changed`);
+        for (const m of r.errors) io.err(`  ${m}`);
+        return 1;
+      }
+      if (json) printJson(r);
+      else if (r.unchanged) io.out(`unchanged: ${r.file} already holds this entry; nothing was written`);
+      else {
+        io.out(`applied ${r.id}: ${r.file} (${r.created ? 'new entry' : `replaced ${r.previous_sha256}`})`);
+        io.out(`  sha256 ${r.sha256}`);
+        io.out(`  approval recorded in ${APPROVAL_LOG}`);
+        if (r.git?.committed) io.out(`  git commit ${r.git.commit}`);
+      }
+      if (r.git && !r.git.committed) io.err(`wisdom: warning: the entry is written, but the git commit failed: ${r.git.error}`);
       return 0;
     }
     default:
