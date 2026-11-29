@@ -3,7 +3,7 @@
 // own throwaway repository with a local identity.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, readlinkSync, symlinkSync, unlinkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, readlinkSync, symlinkSync, unlinkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -221,6 +221,20 @@ describe('wisdom apply: refusals change nothing', () => {
     symlinkSync(join(work, 'elsewhere.jsonl'), join(dir, 'approvals.jsonl'));
     refused(text(fm({ id: 'w-gamma' })), 'outside-store');
     expect(existsSync(join(work, 'elsewhere.jsonl'))).toBe(false);
+  });
+
+  it('refuses an approval log that is a hard link, to a core file or anywhere else', () => {
+    seed();
+    const core = readFileSync(join(dir, 'core', 'w-core.md'));
+    linkSync(join(dir, 'core', 'w-core.md'), join(dir, 'approvals.jsonl'));
+    const r = refused(text(fm({ id: 'w-gamma' })), 'core');
+    expect(r.err).toContain('approvals.jsonl is a hard link to a file in core/');
+    expect(readFileSync(join(dir, 'core', 'w-core.md')).equals(core)).toBe(true);
+    unlinkSync(join(dir, 'approvals.jsonl'));
+    writeFileSync(join(work, 'outside.jsonl'), '');
+    linkSync(join(work, 'outside.jsonl'), join(dir, 'approvals.jsonl'));
+    refused(text(fm({ id: 'w-gamma' })), 'outside-store');
+    expect(readFileSync(join(work, 'outside.jsonl'), 'utf-8')).toBe('');
   });
 
   it('refuses an entry that would hide a core entry through a supersedes chain', () => {

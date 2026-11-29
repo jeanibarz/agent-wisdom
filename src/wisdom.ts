@@ -8,7 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
+  closeSync, constants as fsConstants, fstatSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
   realpathSync, rmdirSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -600,6 +600,23 @@ export function renderMermaid(g: Graph): string {
   return lines.join('\n');
 }
 
+/**
+ * Append `text` to the log file `path` (`lookups.jsonl` or `approvals.jsonl`),
+ * creating it if needed, but only when it is a regular file with no other name:
+ * the open does not follow a symlink, and a file with another hard link is
+ * refused. Either could otherwise make a log append land in a core entry or
+ * outside the store. Throws on a refusal or any I/O error; `flush` fsyncs.
+ */
+function appendLog(path: string, text: string, flush = false): void {
+  const fd = openSync(path, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0), 0o644);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1) throw Object.assign(new Error(`${path} is not a regular file with a single name (it is linked elsewhere)`), { code: 'ELINKED' });
+    writeSync(fd, text);
+    if (flush) fsyncSync(fd);
+  } finally { closeSync(fd); }
+}
+
 // ---------------------------------------------------------------------------
 // Fingerprint of a layer (FR-FP-001..002)
 // ---------------------------------------------------------------------------
@@ -958,6 +975,15 @@ function logPlacement(dir: string): ApplyRefusal | null {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
     return refuse('io', `cannot inspect ${APPROVAL_LOG}: ${(e as Error).message}`);
   }
+  if (st.isFile() && st.nlink > 1) {
+    // A hard link shares the inode: appending to the log would append to the other name too.
+    const coreDir = join(dir, 'core');
+    let names: string[] = [];
+    try { names = readdirSync(coreDir); } catch { /* no core/ */ }
+    const inCore = names.some((n) => { try { const c = statSync(join(coreDir, n)); return c.ino === st.ino && c.dev === st.dev; } catch { return false; } });
+    if (inCore) return refuse('core', `${APPROVAL_LOG} is a hard link to a file in core/; apply never writes core`);
+    return refuse('outside-store', `${APPROVAL_LOG} has another hard link (${st.nlink} names); it must be a regular file of its own in the store`);
+  }
   if (!st.isSymbolicLink()) return null; // a directory or other non-file fails the append, which refuses cleanly
   let real = '';
   try { real = realpathSync(log); } catch { /* dangling */ }
@@ -1010,7 +1036,7 @@ function gitCommit(dir: string, files: string[], id: string): ApplySuccess['git'
  * git repository.
  */
 export function applyEntry(dir: string, entry: Buffer, approval: unknown, opts: ApplyOptions = {}): ApplyResult {
-  const parts = splitFrontmatter(entry.toString('utf-8').replace(/^﻿/, ''));
+  const parts = splitFrontmatter(entry.toString('utf-8').replace(/^\uFEFF/, ''));
   if (!parts) return refuse('invalid-entry', 'the entry file has no YAML frontmatter (--- block)');
   const doc = parseDocument(parts.yaml, { logLevel: 'error' });
   if (doc.errors.length) return refuse('invalid-entry', `unparseable YAML: ${doc.errors[0].message.split('\n')[0]}`);
@@ -1086,9 +1112,8 @@ export function applyEntry(dir: string, entry: Buffer, approval: unknown, opts: 
         let size = -1; // -1: the log did not exist yet
         try { size = statSync(log).size; } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
         const line = { ts: (opts.now ?? (() => new Date()))().toISOString(), id, layer, file, sha256: result.sha256, previous_sha256: result.previous_sha256, approval };
-        const lfd = openSync(log, 'a');
         logSize = size;
-        try { writeSync(lfd, JSON.stringify(line) + '\n'); fsyncSync(lfd); } finally { closeSync(lfd); }
+        appendLog(log, JSON.stringify(line) + '\n', true);
         // 3. The atomic replace: a reader sees the old file or the new one, never a mix.
         renameSync(tmp, target);
         fsyncDir(join(dir, layer));
@@ -1325,8 +1350,12 @@ export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io
             returned: hits.map((h) => ({ id: h.entry.fm.id, score: h.score })),
             ...(refusal ? { refused: 'core-fingerprint' } : {}),
           };
-          appendFileSync(join(dir, 'lookups.jsonl'), JSON.stringify(line) + '\n');
-        } catch { /* fail open: logging never fails the lookup */ }
+          appendLog(join(dir, 'lookups.jsonl'), JSON.stringify(line) + '\n');
+        } catch (e) {
+          // Fail open: logging never fails the lookup. A linked log is skipped, and said so, since writing it could change core.
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code === 'ELINKED' || code === 'ELOOP') io.err('wisdom: note: lookups.jsonl is a symlink or has another hard link; the lookup was not logged');
+        }
       }
       if (json) printJson(hits.map((h) => ({ ...summary(h.entry), score: h.score, applies_when: h.entry.fm.applies_when, fails_when: h.entry.fm.fails_when, opposite: h.entry.fm.opposite ?? null })));
       else if (!hits.length) io.out('no matching entry');

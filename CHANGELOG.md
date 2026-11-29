@@ -23,7 +23,7 @@ The store gets one approved, audited write path and a locked core. Reads still n
 - **`wisdom apply <entry-file> --approval <approval.json> [--json]`** ([FR-APPLY-001..009](docs/requirements.md#fr-apply-001)), the only command that writes an entry:
   - **What it writes:** one value or technique entry, new or replacing the same id. The layer comes from the kind and the bytes are written verbatim.
   - **What it refuses** (exit 1, nothing changed):
-    - anything aimed at the core: `kind: core`, a core id, a `supersedes` naming a core entry, or a layer directory that resolves into `core/`;
+    - anything aimed at the core: `kind: core`, a core id, a `supersedes` naming a core entry, a layer directory that resolves into `core/`, or an `approvals.jsonl` that is a symlink or hard link;
     - an entry that would add any error or warning to the store under `validate --strict` rules, including the source rules;
     - an invalid approval record;
     - a store the core pin refuses.
@@ -35,6 +35,7 @@ The store gets one approved, audited write path and a locked core. Reads still n
 
 ### Changed
 
+- **The lookup log is never written through a link.** A `lookups.jsonl` that is a symlink or has another hard link is skipped, with a stderr note, because the append would land in the linked file (a core entry, say). The lookup still answers ([FR-LOG-003](docs/requirements.md#fr-log-003)).
 - **DP-6** now reads "Reads never change entries; the only writer is `wisdom apply`, which is audited". **NG-009** now forbids a write without an approval record and any write to the core. NFR-SAFE-001 allows exactly one child process: `git`, run by `apply` without a shell.
 - **[AGENTS.md](AGENTS.md):** agents never edit store files directly; they use `wisdom apply` with an approval they did not write themselves. The `agent-wisdom-write-entry` skill explains how to produce an approval record. [harness-setup.md](docs/harness-setup.md) explains how to pin the core.
 

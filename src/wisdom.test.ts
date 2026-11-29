@@ -1,7 +1,7 @@
 // Tests for the wisdom library and its CLI runner (src/wisdom.ts). All fixtures
 // are synthetic and live in temp dirs; no real store is ever read.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { effectiveSources, loadStore, lookupEntries, resolveStoreDir, runWisdomCli, tagTokens } from './wisdom.js';
@@ -327,6 +327,24 @@ describe('lookup', () => {
       seed();
       run(['lookup', 'narrow', '--no-log']);
       expect(existsSync(logPath())).toBe(false);
+    });
+
+    it('never writes through a lookup log that is a symlink or a hard link, and still answers', () => {
+      seed();
+      const core = readFileSync(join(dir, 'core', 'w-core.md'));
+      symlinkSync(join('core', 'w-core.md'), logPath());
+      let r = run(['lookup', 'narrow test']);
+      expect(r.code).toBe(0);
+      expect(r.out).toContain('w-alpha');
+      expect(r.err).toContain('lookups.jsonl is a symlink or has another hard link; the lookup was not logged');
+      expect(readFileSync(join(dir, 'core', 'w-core.md')).equals(core)).toBe(true);
+      rmSync(logPath());
+      linkSync(join(dir, 'core', 'w-core.md'), logPath());
+      r = run(['lookup', 'narrow test']);
+      expect(r.code).toBe(0);
+      expect(r.out).toContain('w-alpha');
+      expect(r.err).toContain('the lookup was not logged');
+      expect(readFileSync(join(dir, 'core', 'w-core.md')).equals(core)).toBe(true);
     });
 
     it('fails open when the log cannot be written', () => {
