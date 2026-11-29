@@ -69,7 +69,9 @@ updated: 2026-01-10
 Optional prose: the reasoning, an example.
 ```
 
-An *active* technique or value should have at least 3 sources from at least 2 different tasks; `validate` warns when it does not, and `--strict` makes that an error. The full schema is in [docs/entry-format.md](docs/entry-format.md).
+An *active* technique or value should have at least 3 sources from at least 2 different tasks; `validate` warns when it does not, and `--strict` makes that an error.
+
+Entries can link to each other by id: `opposite.entry`, `supersedes` (this entry replaces older, retired ones), and on a precedent `winner`/`loser`, `distinguishes` (narrows an earlier draw or open ruling) and `dissent`. A value entry can name the value it serves with `promotes`. `validate` checks that every link points at a real file, that there are no cycles, and that a superseded entry is retired; `wisdom graph` draws them. The full schema is in [docs/entry-format.md](docs/entry-format.md).
 
 ## Commands
 
@@ -78,9 +80,10 @@ An *active* technique or value should have at least 3 sources from at least 2 di
 | `wisdom validate [--strict] [--json]` | Checks every entry. Exit 1 on errors; `--strict` makes warnings errors. |
 | `wisdom list [--layer L] [--status S] [--json]` | One line per entry. The claim is cut to 100 characters (`--json` is not). |
 | `wisdom show <id> [--json]` | One entry in full. Exit 1 on an unknown id. |
-| `wisdom lookup "<situation>" [--point P] [--limit N] [--role R] [--task T] [--repo R] [--json] [--no-log]` | Keyword match over active entries and all core entries. At most 3 results, possibly none. Skips entries that fail validation and says so on stderr. |
+| `wisdom lookup "<situation>" [--point P] [--limit N] [--role R] [--task T] [--repo R] [--json] [--no-log]` | Keyword match over active entries and all core entries, less any entry a served entry `supersedes`. At most 3 results, possibly none. Skips entries that fail validation and says so on stderr. |
+| `wisdom graph [--around <id>] [--hops N] [--format mermaid\|json] [--json]` | The links between entries and precedents (opposes, decides, supersedes, distinguishes, dissent) as a Mermaid flowchart or JSON, built in memory from the files. `--around` keeps what is within N links (default 1, at most 3). Exit 1 on an unknown id. |
 
-The store is `$WISDOM_DIR`, else `~/.agent-wisdom`. `lookup` appends one line to `<store>/lookups.jsonl` (task from `--task` or `$WISDOM_TASK`, repo from `--repo` or `$WISDOM_REPO`); it fails open and `--no-log` turns it off. Nothing else is ever written. Exit codes: `0` success (including no match), `1` a validation error or unknown id, `2` a usage error.
+The store is `$WISDOM_DIR`, else `~/.agent-wisdom`. `lookup` appends one line to `<store>/lookups.jsonl` (task from `--task` or `$WISDOM_TASK`, repo from `--repo` or `$WISDOM_REPO`); it fails open and `--no-log` turns it off. Nothing else is ever written. Exit codes: `0` success (including no match and an empty graph), `1` a validation error or unknown id, `2` a usage error.
 
 ## How this differs from agent-notebook
 
@@ -95,7 +98,7 @@ Put the contract in [AGENTS.md](AGENTS.md) in front of your agent, and optionall
 - [Getting started](docs/getting-started.md) — the plain-language guide.
 - [Entry format](docs/entry-format.md) — every field, with examples.
 - [Harness setup](docs/harness-setup.md) — wiring `lookup` into Claude Code and Codex.
-- [Rationale](docs/rationale.md) — why not a vector database, a knowledge graph, or agent-notebook's format.
+- [Rationale](docs/rationale.md) — why not a vector database, a graph database, or agent-notebook's format.
 - [Requirements](docs/requirements.md) — the specification, design principles and non-goals.
 - [AGENTS.md](AGENTS.md) — the operating contract for agents; [CONTRIBUTING.md](CONTRIBUTING.md); [SECURITY.md](SECURITY.md); [CHANGELOG.md](CHANGELOG.md).
 

@@ -16,7 +16,7 @@ describe('Node-18 runtime smoke', () => {
     // `pretest` builds dist/ before the suite, so dist/cli.js exists here.
     const out = execFileSync(process.execPath, [script], { encoding: 'utf8' });
     expect(out).toContain('smoke-node18: PASS');
-    for (const needle of ['--help', 'validate', 'list', 'show', 'lookup']) expect(out).toContain(needle);
+    for (const needle of ['--help', 'validate', 'list', 'show', 'lookup', 'graph']) expect(out).toContain(needle);
   });
 
   test('CI runs the smoke on the Node-18 leg only', () => {

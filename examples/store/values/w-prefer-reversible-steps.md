@@ -7,6 +7,7 @@ fails_when: keeping the old and the new path alive at once costs more than the r
 opposite:
   text: Make one decisive change and accept that it cannot be rolled back
   cue: the old path is already broken and a half-migrated state is worse than either end
+promotes: recoverability
 triggers: [plan, merge]
 tags: [risk, planning, rollback]
 sources:

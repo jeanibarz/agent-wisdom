@@ -75,7 +75,7 @@ describe('docs/requirements.md', () => {
   });
 
   it('names every command and flag that --help lists', () => {
-    for (const w of ['wisdom validate', 'wisdom list', 'wisdom show', 'wisdom lookup', '--strict', '--no-log', '--point', '--limit', '--role', '--task', '--repo', 'WISDOM_DIR', 'WISDOM_TASK', 'WISDOM_REPO']) {
+    for (const w of ['wisdom validate', 'wisdom list', 'wisdom show', 'wisdom lookup', 'wisdom graph', '--around', '--hops', '--format', '--strict', '--no-log', '--point', '--limit', '--role', '--task', '--repo', 'WISDOM_DIR', 'WISDOM_TASK', 'WISDOM_REPO']) {
       expect(doc, w).toContain(w);
     }
   });

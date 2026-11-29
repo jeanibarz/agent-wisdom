@@ -5,8 +5,8 @@ This is the canonical specification of what `agent-wisdom` is and why it is buil
 Requirements use RFC 2119 keywords (**SHALL**, **SHALL NOT**, **SHOULD**, **MAY**) and carry a MoSCoW priority (**Must**, **Should**, **Could**, **Won't**). Each load-bearing behavior names the test that proves it, by test title; if you change a behavior, change the requirement and its test together (see [Keeping this document honest](#keeping-this-document-honest)).
 
 - **Source of truth for behavior:** `src/wisdom.ts` (the library, including the CLI runner `runWisdomCli`) and `src/cli.ts` (the thin executable entry).
-- **Tests:** `src/wisdom.test.ts` (in-process), `src/cli.test.ts` (end to end through the built `dist/cli.js`), `src/package.test.ts` (package contract).
-- **Rationale for the big choices:** [`rationale.md`](./rationale.md) — why not a vector database, why not agent-notebook's format, why not a knowledge graph (yet).
+- **Tests:** `src/wisdom.test.ts` (in-process), `src/links.test.ts` (typed links and `graph`, in-process), `src/cli.test.ts` (end to end through the built `dist/cli.js`), `src/package.test.ts` (package contract).
+- **Rationale for the big choices:** [`rationale.md`](./rationale.md) — why not a vector database, why not agent-notebook's format, why links are ids in frontmatter and not a graph database.
 - **Entry format with examples:** [`entry-format.md`](./entry-format.md).
 
 ---
@@ -34,7 +34,7 @@ One definition per term, used identically in requirements, code, tests, and docs
 | **Cue** | A fact about the situation that can be observed and that decides between an entry and its opposite ("shared fixtures changed"). The same word names the deciding fact of a precedent. |
 | **Layer** | The directory an entry lives in: `core/`, `values/`, `techniques/` or `precedents/`. The layer fixes the entry's kind (see [DP-8](#dp-8)). |
 | **Kind** | `core`, `value` or `technique`. Must match the layer. |
-| **Core** | An entry held fixed by the store's owner: it is served whatever its status, and it needs no opposite. |
+| **Core** | An entry held fixed by the store's owner: it is served whatever its status until another served entry supersedes it, and it needs no opposite. |
 | **Value** | A house preference that is weighed against others rather than tested ("prefer reversible steps"). |
 | **Technique** | A testable how-to ("reproduce a bug with a failing test before changing code"). |
 | **Precedent** | A ruling on a conflict between two entries: "in situation S, A beats B because of cue C". Stored in `precedents/` with an id starting `p-`. Rulings are `win`, `draw` or `open`. |
@@ -46,6 +46,12 @@ One definition per term, used identically in requirements, code, tests, and docs
 | **Lookup** | The deterministic keyword match of a situation against the store, returning at most 3 entries or none. |
 | **Lookup log** | `<store>/lookups.jsonl`: one JSON line per lookup, append-only and fail-open. The only file the tool ever writes. |
 | **Skipped entry** | An entry that fails validation. `lookup` does not serve it; `validate` reports it. |
+| **Link** | A reference from one file to another, stored as an id in the frontmatter of the file it starts from: `opposite.entry`, a precedent's `winner` and `loser`, `supersedes` and `distinguishes`. The inverse of a link ("superseded by", "distinguished by") is derived when the graph is built and never stored. |
+| **Supersedes** | `supersedes: [w-id, ...]` on a core, value or technique entry: this entry replaces the older ones, which must be `retired`. |
+| **Promotes** | `promotes: <string>` on a value entry: the name of the value it serves ("recoverability"), as in value-based argumentation. A label, not an id. |
+| **Distinguishes** | `distinguishes: <p-id>` on a precedent: this precedent narrows an earlier `draw` or `open` precedent by its own `cue`, as a court distinguishes an earlier case. |
+| **Dissent** | `dissent: [{ by, claim, ref? }]` on a precedent: a recorded disagreement with its ruling. `by` names a role or reviewer label, never a person ([NG-008](#ng-008)). |
+| **Graph** | The links of a store as nodes and edges, built in memory from the files by `wisdom graph` ([DP-2](#dp-2)). |
 
 ---
 
@@ -81,7 +87,7 @@ An entry's id SHALL be written in the entry (`w-<slug>` or `p-<slug>`), SHALL eq
 <a id="dp-6"></a>
 ### DP-6: Reads never change entries — **Must**
 Every command SHALL leave every entry file byte-identical. The only write the tool makes is one appended line to the lookup log, and that write SHALL fail open: if it fails, the command still succeeds.
-**Rationale:** Agents run these commands constantly and unattended. A read path that can edit the store can corrupt it, and a logging failure must never block a task. In 0.1 the store is changed by humans and curators only (see the [Roadmap](#roadmap-not-yet-requirements) for the planned write path).
+**Rationale:** Agents run these commands constantly and unattended. A read path that can edit the store can corrupt it, and a logging failure must never block a task. Until the write path exists, the store is changed by humans and curators only (see the [Roadmap](#roadmap-not-yet-requirements) for the planned write path).
 
 <a id="dp-7"></a>
 ### DP-7: One runtime dependency, `yaml` — **Must**
@@ -213,8 +219,8 @@ A precedent's body SHALL be printed once.
 `wisdom lookup "<situation>" [--point <trigger>] [--limit N] [--role critic|debate|hook|human] [--task <id>] [--repo <name>] [--json] [--no-log]` finds the entries relevant to a situation described in a few words.
 
 <a id="fr-lookup-001"></a>
-**FR-LOOKUP-001 (Must).** Lookup SHALL consider only entries with `status: active`, plus every core entry whatever its status. It SHALL skip every entry that fails validation (any error on its file, including a duplicate id or a dangling `opposite.entry`) and SHALL print one stderr note stating the number skipped and pointing to `wisdom validate`. It SHALL print no note when nothing was skipped. Skipped entries SHALL still appear in `list`, `show` and `validate`. Lookup SHALL NOT search or return precedents in 0.1, so an invalid precedent is neither skipped nor counted.
-*Proven by:* `wisdom.test.ts` → "considers only active entries plus every core entry"; "skips them, prints one stderr note with the count and a pointer to validate, and validate still reports them"; "prints no note when every entry is valid, and ignores invalid precedents"; "never returns a precedent, even when its situation matches"; "still lists and shows an invalid entry"; "skips an entry whose opposite.entry points nowhere".
+**FR-LOOKUP-001 (Must).** Lookup SHALL consider only entries with `status: active`, plus every core entry whatever its status, less the replaced entries described below. It SHALL skip every entry that fails validation (any error on its file, including a duplicate id, a dangling `opposite.entry` or `supersedes`, a link cycle, or being superseded without being retired; see [4.10](#410-typed-links)) and SHALL print one stderr note stating the number skipped and pointing to `wisdom validate`. It SHALL print no note when nothing was skipped. Separately, it SHALL leave out an entry, core entries included, that has been replaced ([FR-LINK-008](#fr-link-008)); that is not a validation problem, so it prints no note and is not counted. Skipped entries SHALL still appear in `list`, `show` and `validate`. Lookup SHALL NOT search or return precedents, so an invalid precedent is neither skipped nor counted.
+*Proven by:* `links.test.ts` → "does not serve a superseded core entry, even a retired one, unless its replacement is not served"; "does not serve a core entry replaced through a chain of retired replacements"; `wisdom.test.ts` → "considers only active entries plus every core entry"; "skips them, prints one stderr note with the count and a pointer to validate, and validate still reports them"; "prints no note when every entry is valid, and ignores invalid precedents"; "never returns a precedent, even when its situation matches"; "still lists and shows an invalid entry"; "skips an entry whose opposite.entry points nowhere".
 
 <a id="fr-lookup-002"></a>
 **FR-LOOKUP-002 (Must).** With `--point P`, an entry SHALL be considered only if its `triggers` include `P` or `any`. An unknown point SHALL exit 2.
@@ -263,13 +269,13 @@ A precedent's body SHALL be printed once.
 *Proven by:* `wisdom.test.ts` → "fails open when the log cannot be written".
 
 <a id="fr-log-004"></a>
-**FR-LOG-004 (Must).** Apart from the append of [FR-LOG-001](#fr-log-001), no command SHALL write anything: every entry file stays byte-identical.
-*Proven by:* `wisdom.test.ts` → "leaves every entry file byte-identical after every command; only lookups.jsonl is written".
+**FR-LOG-004 (Must).** Apart from the append of [FR-LOG-001](#fr-log-001), no command SHALL write anything: every entry file stays byte-identical. `graph` writes no log line.
+*Proven by:* `wisdom.test.ts` → "leaves every entry file byte-identical after every command; only lookups.jsonl is written"; `links.test.ts` → "writes nothing: no lookup log and every file byte-identical".
 
 ### 4.8 CLI contract
 
 <a id="fr-cli-001"></a>
-**FR-CLI-001 (Must).** Exit codes SHALL be: `0` success (including "no match" and "missing store"); `1` a `validate` error or an unknown `show` id; `2` a usage error (unknown command or option, a missing argument, an invalid flag value, or no command at all).
+**FR-CLI-001 (Must).** Exit codes SHALL be: `0` success (including "no match" and "missing store"); `1` a `validate` error, an unknown `show` id, or an unknown `graph --around` id; `2` a usage error (unknown command or option, a missing argument, an invalid flag value, or no command at all).
 *Proven by:* `cli.test.ts` → "runs validate, lookup and show end to end with exit codes"; "prints help, and exits 2 with no command"; `wisdom.test.ts` → "rejects unknown commands and options".
 
 <a id="fr-cli-002"></a>
@@ -299,6 +305,82 @@ A precedent's body SHALL be printed once.
 <a id="fr-hook-003"></a>
 **FR-HOOK-003 (Must).** The hook SHALL NOT send any text taken from the command string to `wisdom` or to the lookup log, because a command can carry secrets and cannot be parsed safely enough to pick a safe part of it. The command SHALL be used only to decide whether and which decision point it is ([FR-HOOK-001](#fr-hook-001)). The lookup query SHALL be built only from (1) the decision point's fixed words (`commit`, `open pull request`, `merge pull request`) and (2) facts read from git state in the hook's working directory (`cwd` of the hook input, else the process's), with git run without a shell, a 2 s timeout, and a fallback to the fixed words alone: for a commit, the staged file paths (`git diff --cached --name-only -z`, read unquoted, at most 20), and for `pr-create` and `merge`, the current branch name (`git rev-parse --abbrev-ref HEAD`), each split into words on `/`, `.`, `-`, `_`, whitespace and quote characters, and de-duplicated. The query SHALL be at most 200 characters. The trade-off is deliberate: entries match on what the change touches (files, branch), not on the commit message.
 *Proven by:* `hooks.test.ts` → "contains the staged path words for a commit"; "contains the branch words for pr-create and merge"; "caps the staged paths at 20 and the query at 200 characters"; "reads unusual staged file names as themselves, not git-quoted"; "keeps the path words when the staged names exceed 1 MiB of git output"; "adds no branch words on a detached HEAD"; "falls back to just the fixed words outside a git repository"; "never contains the commit message or any other text from the command"; "never sends a secret from the command to the lookup or the log".
+
+### 4.10 Typed links
+
+Links are ids written in the frontmatter of the file they start from. The existing ones stay as they are: `opposite.entry` ([FR-ENTRY-003](#fr-entry-003)), a precedent's `winner` and `loser` ([FR-ENTRY-006](#fr-entry-006)), and `sources` (pointers out of the store, not links between files). The fields below are all optional. Every check is a `validate` error unless it says warning, and, like every error on an entry's file, it makes `lookup` skip that entry ([FR-LOOKUP-001](#fr-lookup-001)). Inverse links are never stored ([DP-2](#dp-2)).
+
+<a id="fr-link-001"></a>
+**FR-LINK-001 (Must).** `supersedes` SHALL be allowed only on a core, value or technique entry, and SHALL be a list of string ids. Anything else (a single string, a non-string item, the field on a precedent) SHALL be an error.
+*Proven by:* `links.test.ts` → "rejects %s" (rows "supersedes that is not a list", "supersedes item that is not a string", "supersedes on a precedent"); "accepts every link field where it belongs".
+
+<a id="fr-link-002"></a>
+**FR-LINK-002 (Must).** `promotes` SHALL be allowed only on a value entry and SHALL be a non-blank string: the name of the value the entry serves. It is a label, not an id, so it is never checked against other files. On a core entry, a technique or a precedent it SHALL be an error.
+*Proven by:* `links.test.ts` → "rejects %s" (rows "promotes on a technique", "promotes on a precedent", "blank promotes on a value"); "accepts every link field where it belongs".
+
+<a id="fr-link-003"></a>
+**FR-LINK-003 (Must).** `distinguishes` SHALL be allowed only on a precedent and SHALL be one string precedent id.
+*Proven by:* `links.test.ts` → "rejects %s" (rows "distinguishes on an entry", "distinguishes that is not a string"); "accepts every link field where it belongs".
+
+<a id="fr-link-004"></a>
+**FR-LINK-004 (Must).** `dissent` SHALL be allowed only on a precedent and SHALL be a list of objects, each with a non-blank string `by` and `claim` and an optional non-blank string `ref`. A malformed item SHALL be an error naming its index and key.
+*Proven by:* `links.test.ts` → "rejects %s" (rows "dissent on an entry", "dissent that is not a list", "dissent item that is not an object", "dissent item without by", "dissent item without claim", "dissent item with a non-string ref"); "accepts every link field where it belongs".
+
+<a id="fr-link-005"></a>
+**FR-LINK-005 (Must).** Every id in `supersedes` SHALL name an existing core, value or technique entry, and `distinguishes` SHALL name an existing precedent. A dangling id, or an id of the wrong kind of file, SHALL be an error on the file that holds the link.
+*Proven by:* `links.test.ts` → "reports a dangling id in supersedes, including an id that names a precedent"; "reports a dangling id in distinguishes, including an id that names an entry".
+
+<a id="fr-link-006"></a>
+**FR-LINK-006 (Must).** No link SHALL name the file it is in: `supersedes`, `distinguishes` and `opposite.entry` naming their own id SHALL each be one error (not also a cycle), and a precedent whose `winner` equals its `loser` SHALL be an error.
+*Proven by:* `links.test.ts` → "reports a self-reference in supersedes, distinguishes and opposite.entry once each, not also as a cycle"; "reports a precedent whose winner and loser are the same entry".
+
+<a id="fr-link-007"></a>
+**FR-LINK-007 (Must).** `supersedes` links SHALL NOT form a cycle, and neither SHALL `distinguishes` links. Every file on a cycle SHALL get the error, naming the files of the cycle in sorted order. A diamond (two entries superseding the same one) SHALL NOT count as a cycle. Cycles SHALL be found as strongly connected components, so a file that is on a cycle only through a file already visited is still reported.
+*Proven by:* `links.test.ts` → "reports a cycle in supersedes on every member of it"; "does not count a diamond in supersedes as a cycle"; "reports a cycle in distinguishes on every member of it"; "finds every member of a cycle, even one reached only through a finished node"; "ignores self-loops, edges to unknown ids, and acyclic chains"; "handles a chain of 20,000 links without overflowing the stack".
+
+<a id="fr-link-008"></a>
+**FR-LINK-008 (Must).** An entry named in another entry's `supersedes` SHALL have `status: retired`. Otherwise it SHALL be an error **on the superseded entry's file**, naming the superseding entry (by its filename stem when its own `id` is missing), so that `lookup` skips the old entry and keeps serving the new one. Because a core entry is served whatever its status, `lookup` SHALL also leave out every entry that a valid entry it serves (an active entry or a core entry) replaces, directly or through a chain of valid entries' `supersedes` (A supersedes B, B supersedes C: both B and C are replaced), so a retired core entry stops being served once it is replaced. A candidate replacement, which is not served, SHALL NOT hide the old entry. This leaves no stderr note.
+*Proven by:* `links.test.ts` → "reports a superseded entry that is not retired, on the superseded file"; "names a superseding file that has no id by its filename"; "keeps serving the superseding entry and skips the unretired superseded one"; "does not serve a superseded core entry, even a retired one, unless its replacement is not served"; "does not serve a core entry replaced through a chain of retired replacements".
+
+<a id="fr-link-009"></a>
+**FR-LINK-009 (Must).** A precedent named by `distinguishes` SHALL have the ruling `draw` or `open`: only an unsettled or tied ruling gets narrowed. Distinguishing a `win` precedent SHALL be an error on the distinguishing precedent.
+*Proven by:* `links.test.ts` → "rejects distinguishing a precedent whose ruling is win, and allows draw and open".
+
+<a id="fr-link-010"></a>
+**FR-LINK-010 (Must).** When entry A names B as its `opposite.entry` and B names a third entry C as its own, `validate` SHALL warn on A (an error under `--strict`). A one-sided link, where B names no opposite entry, SHALL NOT warn.
+*Proven by:* `links.test.ts` → "warns when the two sides of an opposite pair disagree, and accepts a one-sided link".
+
+<a id="fr-link-011"></a>
+**FR-LINK-011 (Must).** `show` SHALL print the typed links of an entry or precedent, one line each (`supersedes:`, `promotes:`, `distinguishes:`, `dissent:`). Link checks SHALL NOT throw on malformed fields.
+*Proven by:* `links.test.ts` → "prints supersedes, promotes, distinguishes and dissent lines"; "does not crash on malformed link fields when checking across files".
+
+### 4.11 `graph`
+
+`wisdom graph [--around <id>] [--hops N] [--format mermaid|json] [--json]` prints the links of the store as a graph.
+
+<a id="fr-graph-001"></a>
+**FR-GRAPH-001 (Must).** The graph SHALL be built in memory from the files on every call, with no index or cache ([DP-2](#dp-2), [NG-005](#ng-005)). Its nodes SHALL be the entries and precedents, plus one leaf node per well-formed dissent, with the id `<precedent id>#dissent-<n>` (1-based). Its edges SHALL be the stored links, each from the file that holds it: `opposes` (`opposite.entry`), `decides` with the role `winner` or `loser`, `supersedes`, `distinguishes`, and `dissent` (from a precedent to its dissent). A link repeated in one file SHALL be one edge; a link to its own file SHALL get no edge; of two files with the same id, the first one read SHALL be the node. A link whose target is missing, or is the wrong kind of file, SHALL get no edge, and when the store has validation errors `graph` SHALL say so on stderr and point to `wisdom validate`. JSON nodes carry `id`, `kind` and `text` (claim, situation or dissent claim), plus `status` for entries, `promotes` for values, `ruling` for precedents, and `by` and `ref` for dissents.
+*Proven by:* `links.test.ts` → "builds nodes for entries and precedents and one edge per stored link, sorted"; "draws one edge for a repeated link, none for a self-link, and one node for a duplicate id"; "leaves out links whose target is missing or of the wrong kind, and notes the store errors"; `cli.test.ts` → "demonstrates the typed links: an opposite pair, a promotes and a dissent".
+
+<a id="fr-graph-002"></a>
+**FR-GRAPH-002 (Must).** `--around <id>` SHALL keep only the nodes within `--hops` links of that entry or precedent, walking links in both directions (so the derived inverse links count), with the dissents of every kept precedent, which are not a hop. `--hops` SHALL default to 1 and SHALL be clamped to at most 3. The JSON output SHALL carry `around` and `hops` (`null` without `--around`).
+*Proven by:* `links.test.ts` → "walks links in both directions with --around, one hop by default"; "caps --hops at 3".
+
+<a id="fr-graph-003"></a>
+**FR-GRAPH-003 (Must).** The default output SHALL be a Mermaid `flowchart LR`, one line per node, then one line per edge; a pair of entries that name each other as opposites SHALL be one two-headed edge. `--format json` SHALL print `{ around, hops, nodes, edges }`, and `--json` SHALL mean `--format json`.
+*Proven by:* `links.test.ts` → "prints Mermaid by default, the same graph for --format mermaid, and JSON for --format json"; `cli.test.ts` → "runs graph end to end: Mermaid on stdout, exit 1 for an unknown id, exit 2 for a usage error".
+
+<a id="fr-graph-004"></a>
+**FR-GRAPH-004 (Must).** The output SHALL be deterministic: nodes sorted by id and edges by (from, type, role, to), in code-unit order, whatever order the files are read in. `graph` SHALL be read-only, write no log line, and make no model or network call.
+*Proven by:* `links.test.ts` → "gives the same output on every call, whatever order the files were written in"; "writes nothing: no lookup log and every file byte-identical".
+
+<a id="fr-graph-005"></a>
+**FR-GRAPH-005 (Must).** An empty or missing store SHALL print an empty graph (`flowchart LR` alone, or `{ around: null, hops: null, nodes: [], edges: [] }`) and exit 0, with the missing-store note on stderr. An `--around` id that is not an entry or precedent SHALL exit 1. A usage error SHALL exit 2 and SHALL be checked before the id: a bad `--format`, `--json` with `--format mermaid`, `--hops` without `--around`, a `--hops` that is not written in decimal digits as an integer of at least 1, a positional argument, or an unknown option.
+*Proven by:* `links.test.ts` → "prints an empty graph and exits 0 on an empty or missing store"; "exits 1 for an unknown --around id, including a dissent id and on a missing store"; "exits 2 for %s, before looking up the id".
+
+<a id="fr-graph-006"></a>
+**FR-GRAPH-006 (Must).** No text from a file SHALL be able to change the structure of the Mermaid diagram. Diagram node ids SHALL be synthetic (`n0`, `n1`, ... in sorted order), never an id from a file, because a file's id is as untrusted as its text when it fails validation. Every label SHALL be quoted and SHALL contain only letters, digits, spaces, `.,:!?'()/+=_-`, Mermaid entity codes (`#34;`) for every other character, and the `<br/>` line breaks the renderer adds. Text longer than 60 characters SHALL be cut with an ellipsis, counting code points so a cut never splits a character. Edge labels SHALL be fixed words.
+*Proven by:* `links.test.ts` → "escapes hostile text in claims, situations, dissents, promotes and ids so every line stays in the grammar"; "keeps letters, digits and plain punctuation, encodes the rest, and shortens long text"; "never uses a file id as a diagram id".
 
 ---
 
@@ -351,7 +433,7 @@ These are as binding as the functional requirements. A PR that adds any of these
 **NG-004.** The tool SHALL NOT call a model, for matching, summarizing, or writing entries.
 
 <a id="ng-005"></a>
-**NG-005.** The tool SHALL NOT use a graph database or any database engine. Links between entries, if ever stored, are ids in frontmatter, and a graph view is derived in memory from the files ([DP-2](#dp-2)).
+**NG-005.** The tool SHALL NOT use a graph database, an ontology tool, or any database engine. Links between entries are ids in frontmatter ([4.10](#410-typed-links)), and the graph view is derived in memory from the files on each call ([FR-GRAPH-001](#fr-graph-001), [DP-2](#dp-2)). [rationale.md](./rationale.md) records when a derived index would be worth having.
 
 <a id="ng-006"></a>
 **NG-006.** The tool SHALL NOT load entries into an agent's context at task start. When to look up is the harness's decision and the agent's: at decision points, not at the start ([AGENTS.md](../AGENTS.md), [harness-setup.md](./harness-setup.md)).
@@ -363,7 +445,7 @@ These are as binding as the functional requirements. A PR that adds any of these
 **NG-008.** The tool and its store SHALL NOT scrape or profile people: no collection of what named individuals said or did, no per-person profiles or prediction ledgers.
 
 <a id="ng-009"></a>
-**NG-009.** In 0.1 the tool SHALL NOT write, edit, approve, or retire entries. The store is changed by editing files.
+**NG-009.** Until the write path in the [Roadmap](#roadmap-not-yet-requirements) exists, the tool SHALL NOT write, edit, approve, or retire entries. The store is changed by editing files.
 
 ---
 
@@ -377,7 +459,7 @@ All are read at call time. A blank value counts as unset.
 | `WISDOM_TASK` | _(unset → `null`)_ | The `task` label written to the lookup log; `--task` overrides it ([FR-LOG-002](#fr-log-002)). |
 | `WISDOM_REPO` | _(unset → `null`)_ | The `repo` label written to the lookup log; `--repo` overrides it. |
 
-There is no config file. The scoring weights, the limit of 3, the 300-character claim cap and the 100-character list truncation are fixed in code.
+There is no config file. The scoring weights, the limit of 3, the 300-character claim cap, the 100-character list truncation, the `graph --hops` cap of 3 and the 60-character Mermaid label cut are fixed in code.
 
 ---
 
@@ -385,7 +467,6 @@ There is no config file. The scoring weights, the limit of 3, the 300-character 
 
 Nothing in this section is built, promised, or testable. It records where the design is heading so that today's choices do not block it. Items move into the numbered sections above only together with their tests.
 
-- **Typed links and a graph view.** Stored links as ids in frontmatter (`supersedes`; a precedent's `distinguishes` and `dissent`; a value entry's `promotes`), with inverse links derived and never stored. `wisdom validate` would add checks for dangling ids, cycles in `supersedes`/`distinguishes`, disagreeing sides of an opposite pair, and a superseded entry that is not retired. `wisdom graph [--around <id>] [--format mermaid|json]` would build the graph in memory from the files ([DP-2](#dp-2)). See [rationale.md](./rationale.md) for when a derived index would become worth having.
 - **A write path.** `wisdom propose` and `wisdom apply`, which require an approval record, plus a locked-core fingerprint: a pinned hash of the `core/` layer that the store checks before serving, so a silent edit to core is refused. This is the only planned change to [DP-6](#dp-6) and [NG-009](#ng-009).
 - **Distillation and review tooling** that turn recorded lessons into candidate entries for a human to review. It would live outside the core and use the same file format.
 
