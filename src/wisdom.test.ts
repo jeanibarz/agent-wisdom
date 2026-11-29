@@ -369,7 +369,7 @@ describe('resolveStoreDir', () => {
 describe('cli misc', () => {
   it('documents all commands in --help', () => {
     const r = run(['--help']);
-    for (const c of ['validate', 'list', 'show', 'lookup', 'graph', '--strict', '--no-log', '--point', '--around', '--hops', '--format']) expect(r.out).toContain(c);
+    for (const c of ['validate', 'list', 'show', 'lookup', 'graph', 'fingerprint', 'apply', '--approval', '--core-fingerprint', 'WISDOM_CORE_FINGERPRINT', '--strict', '--no-log', '--point', '--around', '--hops', '--format']) expect(r.out).toContain(c);
   });
   it('rejects unknown commands and options', () => {
     expect(run(['frobnicate']).code).toBe(2);
@@ -611,7 +611,9 @@ describe('reads never change entries', () => {
       return out;
     };
     const before = snapshot();
-    for (const args of [['validate', '--strict'], ['list'], ['show', 'w-alpha'], ['lookup', 'narrow test'], ['lookup', 'deploy risk', '--point', 'merge'], ['graph'], ['graph', '--json', '--around', 'w-alpha', '--hops', '3']]) run(args);
+    for (const args of [['validate', '--strict'], ['list'], ['show', 'w-alpha'], ['lookup', 'narrow test'], ['lookup', 'deploy risk', '--point', 'merge'], ['graph'], ['graph', '--json', '--around', 'w-alpha', '--hops', '3'], ['fingerprint'], ['fingerprint', '--layer', 'techniques', '--json']]) run(args);
+    // A refused store is read the same way: nothing but the lookup log line changes.
+    for (const args of [['validate'], ['list'], ['lookup', 'narrow test'], ['graph']]) run([...args, '--core-fingerprint', 'f'.repeat(64)]);
     expect(snapshot()).toEqual(before);
     expect(readdirSync(dir).sort()).toEqual(['core', 'lookups.jsonl', 'precedents', 'techniques', 'values']);
   });

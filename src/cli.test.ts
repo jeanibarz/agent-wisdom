@@ -1,8 +1,9 @@
 // End-to-end tests: spawn the built `dist/cli.js` (`npm test` builds first) the
 // way a user or a harness hook does, and check exit codes, stdout and stderr.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +18,7 @@ afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 function wisdom(args: string[], env: Record<string, string | undefined> = {}) {
   const r = spawnSync(process.execPath, [cli, ...args], {
-    env: { ...process.env, WISDOM_DIR: dir, WISDOM_TASK: undefined, WISDOM_REPO: undefined, ...env },
+    env: { ...process.env, WISDOM_DIR: dir, WISDOM_TASK: undefined, WISDOM_REPO: undefined, WISDOM_CORE_FINGERPRINT: undefined, ...env },
     encoding: 'utf-8',
   });
   return { code: r.status, out: r.stdout, err: r.stderr };
@@ -111,6 +112,65 @@ describe('dist/cli.js (spawned process)', () => {
     expect(r.out.trim()).toBe('no matching entry');
     expect(existsSync(missing)).toBe(false);
   });
+});
+
+describe('wisdom apply (spawned processes)', () => {
+  const APPROVAL = { approved_by: 'example-panel', method: 'panel', at: '2026-03-01T10:00:00Z', evidence: ['example-review-1'] };
+  const work = () => { const w = join(dir, '..', `${dir.split(/[\\/]/).pop()}-work`); mkdirSync(w, { recursive: true }); return w; };
+  afterEach(() => { rmSync(work(), { recursive: true, force: true }); });
+  const entryText = (over: Record<string, unknown>) => `---\n${JSON.stringify(fm(over))}\n---\n`;
+
+  it('applies end to end, pins the core, and refuses a core entry with exit 1', () => {
+    put('core', 'w-core', fm({ id: 'w-core', kind: 'core', opposite: undefined, sources: [] }));
+    const w = work();
+    writeFileSync(join(w, 'approval.json'), JSON.stringify(APPROVAL));
+    writeFileSync(join(w, 'entry.md'), entryText({ id: 'w-gamma' }));
+    const pin = wisdom(['fingerprint']).out.trim();
+    expect(pin).toMatch(/^[0-9a-f]{64}$/);
+    const a = wisdom(['apply', join(w, 'entry.md'), '--approval', join(w, 'approval.json')], { WISDOM_CORE_FINGERPRINT: pin });
+    expect(a.code).toBe(0);
+    expect(a.out).toContain('applied w-gamma: techniques/w-gamma.md (new entry)');
+    writeFileSync(join(w, 'core.md'), entryText({ id: 'w-core-2', kind: 'core', opposite: undefined }));
+    const c = wisdom(['apply', join(w, 'core.md'), '--approval', join(w, 'approval.json')]);
+    expect(c.code).toBe(1);
+    expect(c.out).toBe('');
+    expect(c.err).toContain('apply refused (core)');
+    expect(existsSync(join(dir, 'core', 'w-core-2.md'))).toBe(false);
+    const l = wisdom(['lookup', 'narrow test', '--no-log'], { WISDOM_CORE_FINGERPRINT: 'f'.repeat(64) });
+    expect(l).toMatchObject({ code: 0, out: 'no matching entry\n' });
+    expect(l.err).toContain('the store is refused');
+  });
+
+  it('serializes concurrent applies: every line in the log, a consistent hash chain, no lock or temp left', async () => {
+    put('techniques', 'w-alpha', fm());
+    const w = work();
+    writeFileSync(join(w, 'approval.json'), JSON.stringify(APPROVAL));
+    const N = 8;
+    const files: string[] = [];
+    for (let i = 0; i < N; i++) {
+      const f = join(w, `e${i}.md`);
+      writeFileSync(f, entryText({ updated: `2026-03-${String(i + 1).padStart(2, '0')}`, claim: `Run the narrow test before the full suite, variant ${i}` }));
+      files.push(f);
+    }
+    const original = readFileSync(join(dir, 'techniques', 'w-alpha.md'));
+    const env = { ...process.env, WISDOM_DIR: dir, WISDOM_CORE_FINGERPRINT: undefined };
+    const codes = await Promise.all(files.map((f) => new Promise<number | null>((done) => {
+      const p = spawn(process.execPath, [cli, 'apply', f, '--approval', join(w, 'approval.json')], { env, stdio: 'ignore' });
+      p.on('close', done);
+    })));
+    expect(codes).toEqual(Array(N).fill(0));
+    const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
+    const lines = readFileSync(join(dir, 'approvals.jsonl'), 'utf-8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(lines).toHaveLength(N);
+    // Each apply saw the store the previous one left: the chain of hashes has no fork and no gap.
+    let prev = sha(original);
+    for (const line of lines) { expect(line.previous_sha256).toBe(prev); prev = line.sha256; }
+    expect(sha(readFileSync(join(dir, 'techniques', 'w-alpha.md')))).toBe(prev);
+    expect(new Set(lines.map((l) => l.sha256)).size).toBe(N);
+    expect(readdirSync(dir).sort()).toEqual(['approvals.jsonl', 'techniques']);
+    expect(readdirSync(join(dir, 'techniques'))).toEqual(['w-alpha.md']);
+    expect(wisdom(['validate', '--strict']).code).toBe(0);
+  }, 30_000);
 });
 
 describe('the example store (examples/store)', () => {
