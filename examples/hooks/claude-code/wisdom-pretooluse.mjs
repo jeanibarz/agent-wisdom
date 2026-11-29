@@ -141,7 +141,7 @@ export function pointFor(command) {
   return null;
 }
 
-/** Run git without a shell; returns trimmed stdout, or '' on any failure. */
+/** Run git without a shell; returns raw stdout (callers trim or split it), or '' on any failure. */
 function git(args, cwd, env) {
   try {
     // maxBuffer: a large staged set must not kill git and drop every path word.
@@ -152,7 +152,7 @@ function git(args, cwd, env) {
   }
 }
 
-/** Words of a path or branch name: split on `/`, `.`, `-`, `_` and whitespace. */
+/** Words of a path or branch name: split on `/`, `.`, `-`, `_`, whitespace and quote characters. */
 function wordsOf(text) {
   return text.split(/[\/._\-\s"'`]+/).filter(Boolean);
 }
