@@ -94,7 +94,7 @@ This is the `agent-wisdom` source tree, not a store. Before changing behaviour, 
 ```sh
 npm install        # a fresh checkout / worktree has no node_modules
 npm run typecheck  # tsc --noEmit over src/ and over the tests + vitest configs
-npm run build      # tsc, then chmod +x dist/cli.js
+npm run build      # tsc, then make dist/cli.js executable
 npm test           # build, then vitest run — needs Node 20.12+ (see CONTRIBUTING.md)
 npm run test:fast  # in-process suites only; not the gate
 ```

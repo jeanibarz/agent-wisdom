@@ -184,7 +184,10 @@ export function contextFor(payload, env = process.env) {
   const point = pointFor(command);
   if (!point) return '';
   const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
-  const r = spawnSync(env.WISDOM_BIN || 'wisdom', ['lookup', queryFor(point, cwd, env), '--point', point, '--role', 'hook'], {
+  // A script path is run by node, as Windows cannot execute one directly; any other value is spawned as it is.
+  const bin = env.WISDOM_BIN || 'wisdom';
+  const script = /\.[cm]?js$/.test(bin);
+  const r = spawnSync(script ? process.execPath : bin, [...(script ? [bin] : []), 'lookup', queryFor(point, cwd, env), '--point', point, '--role', 'hook'], {
     env, encoding: 'utf8', timeout: 5000,
   });
   const text = (r.stdout ?? '').trim();

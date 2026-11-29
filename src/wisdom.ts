@@ -8,7 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  closeSync, constants as fsConstants, fstatSync, ftruncateSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
+  closeSync, constants as fsConstants, fstatSync, ftruncateSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
   realpathSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -635,12 +635,23 @@ function openLog(path: string, rollback = false): OpenLog {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     exists = false;
   }
-  // A new log is created with O_EXCL, which never follows a link, so not even a link planted after the check
-  // gets its target created. Every other open is without O_CREAT: it can never create a file.
+  // A new log never gets its target created through a link planted after the check. Where there is O_NOFOLLOW,
+  // O_EXCL is enough. On Windows an exclusive create goes through a dangling symlink and creates its target
+  // (measured on NTFS), so there the file is created under a random name beside the log and published with a
+  // hard link, which fails if the name exists, a link included, and never follows one. Every other open is
+  // without O_CREAT: it can never create a file.
   let fd: number | undefined;
   let created = false;
   if (!exists) {
-    try { fd = openSync(path, flags | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644); created = true; } catch (e) {
+    try {
+      if (noFollow !== undefined) fd = openSync(path, flags | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644);
+      else {
+        const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+        const held = openSync(tmp, flags | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644);
+        try { linkSync(tmp, path); fd = held; } catch (e) { closeSync(held); throw e; } finally { try { unlinkSync(tmp); } catch { /* gone */ } }
+      }
+      created = true;
+    } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; // it appeared meanwhile: open it as it is, below
     }
   }

@@ -475,7 +475,7 @@ describe('wisdom apply: git', () => {
     seed();
     git(['init', '-q']);
     // A local identity and settings, so the test never depends on the host's or the CI runner's git config.
-    for (const [k, v] of [['user.name', 'Example Curator'], ['user.email', 'curator@example.invalid'], ['commit.gpgsign', 'false'], ['core.hooksPath', '.git/hooks']]) git(['config', k, v]);
+    for (const [k, v] of [['user.name', 'Example Curator'], ['user.email', 'curator@example.invalid'], ['commit.gpgsign', 'false'], ['core.hooksPath', '.git/hooks'], ['core.autocrlf', 'false']]) git(['config', k, v]);
     git(['add', 'core', 'techniques', 'values']);
     git(['commit', '-q', '-m', 'seed']);
   }

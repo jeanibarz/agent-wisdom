@@ -2,11 +2,11 @@
 // the log appends with O_NOFOLLOW removed from the fs constants, as on Windows,
 // and checks that a log that is a symlink is still never written through.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const hooks = vi.hoisted(() => ({ beforeOpen: null as null | ((path: string) => void), beforeSecondOpen: null as null | ((path: string) => void), opens: 0 }));
+const hooks = vi.hoisted(() => ({ linked: [] as string[], held: new Set<number>(), beforeOpen: null as null | ((path: string) => void), beforeSecondOpen: null as null | ((path: string) => void), opens: 0 }));
 vi.mock('node:fs', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:fs')>();
   const { O_NOFOLLOW: _dropped, ...constants } = real.constants;
@@ -15,19 +15,28 @@ vi.mock('node:fs', async (importOriginal) => {
     if (String(path).endsWith('.jsonl')) {
       // The first open of a log runs `beforeOpen`; the next open of it (the rollback handle) runs `beforeSecondOpen`.
       const hook = hooks.opens++ === 0 ? hooks.beforeOpen : hooks.beforeSecondOpen;
-      hooks.beforeOpen = null;
-      if (hook) { hooks.beforeSecondOpen = null; hook(String(path)); }
+      if (hook) { hooks.beforeOpen = null; hooks.beforeSecondOpen = null; hook(String(path)); }
     }
-    return (real.openSync as (...a: unknown[]) => number)(path, ...rest);
+    const fd = (real.openSync as (...a: unknown[]) => number)(path, ...rest);
+    if (String(path).endsWith('.tmp')) hooks.held.add(fd); // a temp name opened for a new log: it must be closed again
+    return fd;
   }) as typeof real.openSync;
-  return { ...real, constants, openSync };
+  const closeSync = ((fd: number) => { hooks.held.delete(fd); return real.closeSync(fd); }) as typeof real.closeSync;
+  // A new log is published with a hard link (see openLog): the same swap hook runs just before it.
+  const linkSync = ((existing: string, to: string) => {
+    hooks.linked.push(String(to));
+    const hook = hooks.beforeOpen;
+    if (hook && String(to).endsWith('.jsonl')) { hooks.beforeOpen = null; hook(String(to)); }
+    return real.linkSync(existing, to);
+  }) as typeof real.linkSync;
+  return { ...real, constants, openSync, linkSync, closeSync };
 });
 
 import { applyEntry, runWisdomCli } from './wisdom.js';
 import { constants } from 'node:fs';
 
 let dir: string;
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'agent-wisdom-nofollow-')); hooks.beforeOpen = null; hooks.beforeSecondOpen = null; hooks.opens = 0; });
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'agent-wisdom-nofollow-')); hooks.beforeOpen = null; hooks.beforeSecondOpen = null; hooks.opens = 0; hooks.linked = []; hooks.held.clear(); });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 const SRC3 = [{ kind: 'lesson', ref: 'a', task: 't1' }, { kind: 'notebook', ref: 'b', task: 't2' }, { kind: 'correction', ref: 'c', task: 't3' }];
@@ -94,6 +103,7 @@ describe('log appends on a platform without O_NOFOLLOW', () => {
     const r = lookup();
     expect(r.code).toBe(0);
     expect(r.err).toContain('the lookup was not logged');
+    expect(hooks.held.size).toBe(0); // the temp's handle was closed although the publish failed
     expect(readFileSync(join(dir, 'core', 'w-core.md')).equals(core)).toBe(true);
   });
 
@@ -105,6 +115,14 @@ describe('log appends on a platform without O_NOFOLLOW', () => {
     expect(r.out).toContain('w-alpha');
     expect(existsSync(join(dir, 'core', 'w-planted.md'))).toBe(false);
     expect(readdirSync(join(dir, 'core'))).toEqual(['w-core.md']);
+  });
+
+  it('creates a new log by publishing a hard link, never by an exclusive create at its name, and leaves no temp name', () => {
+    seed();
+    expect(lookup().err).toBe('');
+    expect(hooks.linked).toEqual([join(dir, 'lookups.jsonl')]);
+    expect(readdirSync(dir).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+    expect(lstatSync(join(dir, 'lookups.jsonl')).nlink).toBe(1);
   });
 
   it('still writes a plain lookup log and approval log', () => {
