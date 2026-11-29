@@ -11,8 +11,8 @@ versions are listed plainly.
 
 ### Fixed
 
-- **A log is never written through a symlink on a platform without `O_NOFOLLOW` (Windows)** ([FR-APPLY-002](docs/requirements.md#fr-apply-002), [FR-LOG-003](docs/requirements.md#fr-log-003)). There, the open follows a symlink, so a `lookups.jsonl` that was a symlink to a core entry would have had the lookup line appended to that entry. Now the path is checked before the open, so not even a dangling symlink's target is created, and after the open the path must still name the opened file. Linux and macOS were already protected by `O_NOFOLLOW`.
-- **`apply` rolls a failed write back through the open approval log** ([FR-APPLY-006](docs/requirements.md#fr-apply-006)). It takes the log's size from, and truncates through, the descriptor it appended through, instead of by path, so the rollback can only touch the file that got the line.
+- **A log is never written through a symlink on a platform without `O_NOFOLLOW` (Windows)** ([FR-APPLY-002](docs/requirements.md#fr-apply-002), [FR-LOG-003](docs/requirements.md#fr-log-003)). There, the open follows a symlink, so a `lookups.jsonl` that was a symlink to a core entry would have had the lookup line appended to that entry. Now the path is checked before the open, and after the open the path must still name the opened file. On every platform, a new log is created only with `O_CREAT | O_EXCL`, which never follows a link, so not even a dangling symlink planted between the check and the open gets its target created. Linux and macOS already refused an existing symlink, through `O_NOFOLLOW`.
+- **`apply` rolls a failed write back through the open approval log** ([FR-APPLY-006](docs/requirements.md#fr-apply-006)). It takes the log's size from, and truncates through, the descriptor it appended through, instead of by path, so the rollback can only touch the file that got the line. Where that handle cannot be truncated (Windows opens append-only files without write-data access), it truncates by path, and only while the path still names the same file.
 
 ## [0.3.0] - 2026-11-29
 

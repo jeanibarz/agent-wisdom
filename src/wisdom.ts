@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync, constants as fsConstants, fstatSync, ftruncateSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
-  realpathSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync,
+  realpathSync, rmdirSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -618,15 +618,25 @@ const linked = (path: string) => Object.assign(new Error(`${path} is not a regul
  */
 function openLog(path: string): OpenLog {
   const noFollow = fsConstants.O_NOFOLLOW;
-  let existed = true;
+  const flags = fsConstants.O_WRONLY | fsConstants.O_APPEND | (noFollow ?? 0);
+  let exists = true;
   try {
-    // Without O_NOFOLLOW the open would follow a symlink, and O_CREAT would create a dangling one's target.
+    // Without O_NOFOLLOW the open would follow a symlink.
     if (lstatSync(path).isSymbolicLink() && noFollow === undefined) throw linked(path);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
-    existed = false;
+    exists = false;
   }
-  const fd = openSync(path, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (noFollow ?? 0), 0o644);
+  // A new log is created with O_EXCL, which never follows a link, so not even a link planted after the check
+  // gets its target created. Every other open is without O_CREAT: it can never create a file.
+  let fd: number | undefined;
+  let created = false;
+  if (!exists) {
+    try { fd = openSync(path, flags | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644); created = true; } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; // it appeared meanwhile: open it as it is, below
+    }
+  }
+  if (fd === undefined) fd = openSync(path, flags);
   try {
     const st = fstatSync(fd);
     if (!st.isFile() || st.nlink !== 1) throw linked(path);
@@ -634,7 +644,7 @@ function openLog(path: string): OpenLog {
       const now = lstatSync(path); // the path must still name the file that was opened, and not through a link
       if (now.isSymbolicLink() || now.dev !== st.dev || now.ino !== st.ino) throw linked(path);
     }
-    return { fd, size: st.size, created: !existed };
+    return { fd, size: st.size, created };
   } catch (e) { closeSync(fd); throw e; }
 }
 
@@ -1148,11 +1158,14 @@ export function applyEntry(dir: string, entry: Buffer, approval: unknown, opts: 
       } catch (e) {
         try { unlinkSync(tmp); } catch { /* not created */ }
         if (opened && appended) {
-          // Undo through the descriptor, so the rollback touches the file that got the line and nothing a link points at.
-          try { ftruncateSync(opened.fd, opened.size); fsyncSync(opened.fd); } catch { /* best effort */ }
-          if (opened.created) {
-            try { const st = fstatSync(opened.fd); const now = lstatSync(log); if (!now.isSymbolicLink() && now.dev === st.dev && now.ino === st.ino) unlinkSync(log); } catch { /* best effort */ }
+          // Undo on the file that got the line, never on something a link or a replaced path points at.
+          const fd = opened.fd;
+          const pathIsTheLog = () => { try { const st = fstatSync(fd); const now = lstatSync(log); return !now.isSymbolicLink() && now.dev === st.dev && now.ino === st.ino; } catch { return false; } };
+          try { ftruncateSync(fd, opened.size); fsyncSync(fd); } catch {
+            // An append-only handle may not truncate (Windows opens O_APPEND without write-data access): by path, while it is the same file.
+            try { if (pathIsTheLog()) truncateSync(log, opened.size); } catch { /* best effort */ }
           }
+          if (opened.created) { try { if (pathIsTheLog()) unlinkSync(log); } catch { /* best effort */ } }
         }
         return refuse('io', `the write failed and nothing was applied: ${(e as Error).message}`);
       } finally {

@@ -93,6 +93,16 @@ describe('log appends on a platform without O_NOFOLLOW', () => {
     expect(readFileSync(join(dir, 'core', 'w-core.md')).equals(core)).toBe(true);
   });
 
+  it('never creates the target of a dangling symlink planted between the check and the open', () => {
+    seed();
+    hooks.beforeOpen = (path) => { symlinkSync(join('core', 'w-planted.md'), path); };
+    const r = lookup();
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('w-alpha');
+    expect(existsSync(join(dir, 'core', 'w-planted.md'))).toBe(false);
+    expect(readdirSync(join(dir, 'core'))).toEqual(['w-core.md']);
+  });
+
   it('still writes a plain lookup log and approval log', () => {
     seed();
     expect(lookup().err).toBe('');
