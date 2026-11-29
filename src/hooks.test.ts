@@ -105,6 +105,50 @@ describe('the hook query is built from git state, never from the command', () =>
     expect(logLines().at(-1).query).toBe(q);
   });
 
+  it('reads unusual staged file names as themselves, not git-quoted', async () => {
+    const odd = mkdtempSync(join(tmpdir(), 'agent-wisdom-odd-'));
+    try {
+      git(['init', '-q', '-b', 'main'], odd);
+      writeFileSync(join(odd, 'r\u00e9sum\u00e9-notes.md'), 'x');
+      writeFileSync(join(odd, 'say "hi".txt'), 'x');
+      git(['add', '.'], odd);
+      const { queryFor } = await import(hook);
+      const q: string = queryFor('commit', odd);
+      expect(q).toBe('commit r\u00e9sum\u00e9 notes md say hi txt');
+    } finally { rmSync(odd, { recursive: true, force: true }); }
+  });
+
+  it('keeps the path words when the staged names exceed 1 MiB of git output', async () => {
+    const big = mkdtempSync(join(tmpdir(), 'agent-wisdom-big-'));
+    try {
+      git(['init', '-q', '-b', 'main'], big);
+      writeFileSync(join(big, 'blob'), 'x');
+      const blob = spawnSync('git', ['hash-object', '-w', 'blob'], { cwd: big, encoding: 'utf-8' }).stdout.trim();
+      // About 1.3 MB of -z output, staged straight into the index without creating 6,000 files.
+      const lines = Array.from({ length: 6000 }, (_, i) => `100644 ${blob}\tlongdir${'x'.repeat(180)}/item${i}.txt`).join('\n') + '\n';
+      const r = spawnSync('git', ['update-index', '--add', '--index-info'], { cwd: big, input: lines, encoding: 'utf-8' });
+      expect(r.status, r.stderr).toBe(0);
+      const { queryFor } = await import(hook);
+      const q: string = queryFor('commit', big);
+      expect(q).not.toBe('commit');
+      expect(q).toContain('longdir');
+    } finally { rmSync(big, { recursive: true, force: true }); }
+  }, 30_000);
+
+  it('adds no branch words on a detached HEAD', async () => {
+    const detached = mkdtempSync(join(tmpdir(), 'agent-wisdom-detached-'));
+    try {
+      git(['init', '-q', '-b', 'main'], detached);
+      writeFileSync(join(detached, 'a.txt'), 'x');
+      git(['add', 'a.txt'], detached);
+      git(['commit', '-q', '-m', 'init'], detached);
+      git(['checkout', '-q', '--detach'], detached);
+      const { queryFor } = await import(hook);
+      expect(queryFor('pr-create', detached)).toBe('open pull request');
+      expect(queryFor('merge', detached)).toBe('merge pull request');
+    } finally { rmSync(detached, { recursive: true, force: true }); }
+  });
+
   it('contains the branch words for pr-create and merge', async () => {
     const { queryFor } = await import(hook);
     expect(queryFor('pr-create', repo)).toBe('open pull request feature review helper v2');
@@ -173,7 +217,7 @@ describe('the hook query is built from git state, never from the command', () =>
     for (const c of cases) runHook(bash(c, repo));
     const log = readFileSync(join(store, 'lookups.jsonl'), 'utf-8');
     expect(log).not.toMatch(/SECRET|Bearer|Authorization|curl|hunter/);
-  });
+  }, 30_000); // spawns the hook ~24 times; slow CI runners need more than the 5 s default
 });
 
 describe('what counts as a decision point (detection only)', () => {
