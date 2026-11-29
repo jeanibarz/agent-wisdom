@@ -9,6 +9,11 @@ versions are listed plainly.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A log is never written through a symlink on a platform without `O_NOFOLLOW` (Windows)** ([FR-APPLY-002](docs/requirements.md#fr-apply-002), [FR-LOG-003](docs/requirements.md#fr-log-003)). There, the open follows a symlink, so a `lookups.jsonl` that was a symlink to a core entry would have had the lookup line appended to that entry. Now the path is checked before the open, and after the open the path must still name the opened file. On every platform, a new log is created only with `O_CREAT | O_EXCL`, which never follows a link, so not even a dangling symlink planted between the check and the open gets its target created. Linux and macOS already refused an existing symlink, through `O_NOFOLLOW`.
+- **`apply` rolls a failed write back through the open approval log** ([FR-APPLY-006](docs/requirements.md#fr-apply-006)). It takes the log's size from, and truncates through, the descriptor it appended through, instead of by path, so the rollback can only touch the file that got the line. Where that handle cannot be truncated (Windows opens append-only files without write-data access), it truncates by path, and only while the path still names the same file.
+
 ## [0.3.0] - 2026-11-29
 
 The store gets one approved, audited write path and a locked core. Reads still never change an entry ([DP-6](docs/requirements.md#dp-6)); the only writer is the new `wisdom apply`, which needs an approval record and logs it, and never writes `core/`. A pinned fingerprint of the core makes a hand edit to it visible: every command refuses the store until the pin is updated ([DP-11](docs/requirements.md#dp-11)). There is still no server, no model call and no network call.
