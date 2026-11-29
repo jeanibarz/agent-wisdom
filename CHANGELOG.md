@@ -22,7 +22,7 @@ First release. `wisdom` is a read-only command over a directory of conditional e
 - **Source independence.** `validate` warns when an active technique or value has fewer than 3 sources or sources from fewer than 2 tasks; `--strict` makes that an error ([DP-9](docs/requirements.md#dp-9)).
 - **`WISDOM_DIR` pointing at a regular file** is a `validate` error (exit 1) and a stderr note for `list` and `lookup`, which still answer with no entry and exit 0 ([FR-STORE-006](docs/requirements.md#fr-store-006)).
 - **A library entry point** (`import { loadStore, lookupEntries, resolveStoreDir, runWisdomCli, ... } from 'agent-wisdom'`) with types.
-- **Documentation and examples:** a requirements document, a getting-started guide, the entry format, harness setup for Claude Code and Codex (with an example `PreToolUse` hook that never blocks and sends only the decision point plus the commit message or PR title as its query), a rationale, a synthetic example store passing `validate --strict`, and three Claude Code skills (`agent-wisdom-explain`, `agent-wisdom-setup`, `agent-wisdom-write-entry`).
+- **Documentation and examples:** a requirements document, a getting-started guide, the entry format, harness setup for Claude Code and Codex (with an example `PreToolUse` hook that never blocks and never sends text from the command: its query is the decision point's fixed words plus words from git state, namely staged file paths for a commit and the branch name for a pull request), a rationale, a synthetic example store passing `validate --strict`, and three Claude Code skills (`agent-wisdom-explain`, `agent-wisdom-setup`, `agent-wisdom-write-entry`).
 
 ### Changed (relative to the prototype this package was extracted from)
 
