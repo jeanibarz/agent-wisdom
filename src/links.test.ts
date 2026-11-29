@@ -136,10 +136,27 @@ describe('link checks across files', () => {
     ]);
   });
 
+  it('names a superseding file that has no id by its filename', () => {
+    tech('w-old');
+    write('techniques', 'w-noid', { ...entry('w-noid', { supersedes: ['w-old'] }), id: undefined });
+    expect(issues().errors).toContain('techniques/w-old.md: superseded by "w-noid" but its status is active (a superseded entry must be retired)');
+  });
+
   it('keeps serving the superseding entry and skips the unretired superseded one', () => {
     tech('w-old', { claim: 'Run the narrow test' });
     tech('w-new', { claim: 'Run the narrow test first', supersedes: ['w-old'] });
     expect(lookupEntries(loadStore(dir), 'narrow test').map((h) => h.entry.id)).toEqual(['w-new']);
+  });
+
+  it('does not serve a superseded core entry, even a retired one, unless its replacement is not served', () => {
+    write('core', 'w-core-old', entry('w-core-old', { kind: 'core', claim: 'Report the checks you ran', status: 'retired' }));
+    write('core', 'w-core-new', entry('w-core-new', { kind: 'core', claim: 'Report the checks you ran and skipped', supersedes: ['w-core-old'] }));
+    expect(issues().errors).toEqual([]);
+    expect(lookupEntries(loadStore(dir), 'report the checks').map((h) => h.entry.id)).toEqual(['w-core-new']);
+    // A candidate replacement is not served, so the old core entry still is.
+    write('core', 'w-core-new', entry('w-core-new', { kind: 'core', claim: 'Report the checks you ran and skipped', status: 'retired' }));
+    tech('w-cand', { claim: 'Unrelated', status: 'candidate', supersedes: ['w-core-old'] });
+    expect(lookupEntries(loadStore(dir), 'report the checks').map((h) => h.entry.id)).toEqual(['w-core-new', 'w-core-old']);
   });
 
   it('reports a cycle in supersedes on every member of it', () => {
@@ -220,6 +237,14 @@ describe('cycleGroups', () => {
 
   it('ignores self-loops, edges to unknown ids, and acyclic chains', () => {
     expect(cycleGroups(new Map([['a', ['a', 'zz']], ['b', ['a']], ['c', ['b']]]))).toEqual([]);
+  });
+
+  it('handles a chain of 20,000 links without overflowing the stack', () => {
+    const g = new Map<string, string[]>();
+    for (let i = 0; i < 20000; i++) g.set(`w-${i}`, i ? [`w-${i - 1}`] : []);
+    expect(cycleGroups(g)).toEqual([]);
+    g.set('w-0', ['w-19999']);
+    expect(cycleGroups(g)[0].length).toBe(20000);
   });
 
   it('returns separate cycles sorted', () => {
@@ -360,6 +385,8 @@ describe('graph', () => {
     ['--hops 0', ['--around', 'w-a', '--hops', '0']],
     ['a negative --hops', ['--around', 'w-a', '--hops', '-1']],
     ['a non-integer --hops', ['--around', 'w-a', '--hops', '1.5']],
+    ['a hexadecimal --hops', ['--around', 'w-a', '--hops', '0x2']],
+    ['a --hops with spaces', ['--around', 'w-a', '--hops', ' 2']],
     ['--around with no value', ['--around']],
     ['a positional argument', ['w-a']],
     ['an unknown option', ['--depth', '2']],
@@ -379,6 +406,16 @@ describe('graph', () => {
     expect(JSON.parse(r.out).edges).toEqual([]);
     expect(r.err).toContain('validation error(s)');
     expect(r.err).toContain('wisdom validate');
+  });
+
+  it('draws one edge for a repeated link, none for a self-link, and one node for a duplicate id', () => {
+    tech('w-x', { status: 'retired' });
+    tech('w-a', { supersedes: ['w-x', 'w-x', 'w-a'], opposite: { text: 't', cue: 'c', entry: 'w-a' } });
+    write('values', 'w-x', entry('w-x', { kind: 'value' }));
+    const g = JSON.parse(run(['graph', '--json']).out);
+    expect(g.edges).toEqual([{ from: 'w-a', to: 'w-x', type: 'supersedes' }]);
+    // values/ is read before techniques/, so the value file wins the duplicate id.
+    expect(g.nodes.map((n: { id: string; kind: string }) => `${n.id}:${n.kind}`)).toEqual(['w-a:technique', 'w-x:value']);
   });
 
   it('writes nothing: no lookup log and every file byte-identical', () => {
@@ -415,6 +452,8 @@ describe('graph: Mermaid safety', () => {
     expect(mermaidText('Run tests: fast, then full (all)!')).toBe('Run tests: fast, then full (all)!');
     expect(mermaidText('a"b<c>d#e;f|g`h[i]{j}%k&l')).toBe('a#34;b#60;c#62;d#35;e#59;f#124;g#96;h#91;i#93;#123;j#125;#37;k#38;l');
     expect(mermaidText('line one\n  line two')).toBe('line one line two');
+    // The cut counts code points, so it never splits an emoji into a lone surrogate.
+    expect(mermaidText(`${'a'.repeat(58)}\u{1F600}\u{1F600}\u{1F600}`)).toBe(`${'a'.repeat(58)}#128512;#8230;`);
     const long = mermaidText('word '.repeat(40));
     expect(long.endsWith('#8230;')).toBe(true);
     expect(long.replace('#8230;', '…').length).toBeLessThanOrEqual(60);

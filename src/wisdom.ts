@@ -145,22 +145,32 @@ export function cycleGroups(edges: Map<string, string[]>): string[][] {
   const stack: string[] = [];
   const groups: string[][] = [];
   let next = 0;
-  const visit = (id: string): void => {
-    index.set(id, next); low.set(id, next); next++;
-    stack.push(id); onStack.add(id);
-    for (const to of edges.get(id) ?? []) {
-      if (to === id || !edges.has(to)) continue;
-      if (!index.has(to)) { visit(to); low.set(id, Math.min(low.get(id)!, low.get(to)!)); }
-      else if (onStack.has(to)) low.set(id, Math.min(low.get(id)!, index.get(to)!));
+  const start = (id: string) => { index.set(id, next); low.set(id, next); next++; stack.push(id); onStack.add(id); };
+  // Iterative, so a long chain of links cannot overflow the call stack.
+  for (const root of [...edges.keys()].sort(cmp)) {
+    if (index.has(root)) continue;
+    start(root);
+    const work: [string, number][] = [[root, 0]]; // a node and the position of its next successor to visit
+    while (work.length) {
+      const top = work[work.length - 1];
+      const id = top[0];
+      const succ = edges.get(id) ?? [];
+      if (top[1] < succ.length) {
+        const to = succ[top[1]++];
+        if (to === id || !edges.has(to)) continue;
+        if (!index.has(to)) { start(to); work.push([to, 0]); } else if (onStack.has(to)) low.set(id, Math.min(low.get(id)!, index.get(to)!));
+        continue;
+      }
+      work.pop();
+      if (work.length) { const parent = work[work.length - 1][0]; low.set(parent, Math.min(low.get(parent)!, low.get(id)!)); }
+      if (low.get(id) === index.get(id)) {
+        const group: string[] = [];
+        let m: string;
+        do { m = stack.pop()!; onStack.delete(m); group.push(m); } while (m !== id);
+        if (group.length > 1) groups.push(group.sort(cmp));
+      }
     }
-    if (low.get(id) === index.get(id)) {
-      const group: string[] = [];
-      let m: string;
-      do { m = stack.pop()!; onStack.delete(m); group.push(m); } while (m !== id);
-      if (group.length > 1) groups.push(group.sort(cmp));
-    }
-  };
-  for (const id of [...edges.keys()].sort(cmp)) if (!index.has(id)) visit(id);
+  }
   return groups.sort((x, y) => cmp(x[0], y[0]));
 }
 
@@ -320,8 +330,9 @@ function linkChecks(store: Store, entryIds: Set<string>, add: (level: Issue['lev
   for (const p of store.precedents) if (isStr(p.fm.id) && !precById.has(p.fm.id)) precById.set(p.fm.id, p);
 
   for (const e of store.entries) {
-    const self = e.fm.id;
-    if (isStr(self) && e.fm.opposite?.entry === self) add('error', e.file, 'opposite.entry names the entry itself');
+    // The filename stem stands in for a missing or non-string id (an error of its own), so messages never say "undefined".
+    const self = isStr(e.fm.id) ? e.fm.id : e.id;
+    if (e.fm.opposite?.entry === self) add('error', e.file, 'opposite.entry names the entry itself');
     for (const ref of new Set(supersedesOf(e))) {
       if (ref === self) { add('error', e.file, 'supersedes names the entry itself'); continue; }
       const target = byId.get(ref);
@@ -378,10 +389,15 @@ export function lookupEntries(store: Store, query: string, point?: string): Scor
   const qt = tokenize(query);
   const qset = new Set(qt);
   const invalid = new Set(store.invalid);
+  // An entry replaced by a valid, served entry is not served, even a core entry (served whatever its status).
+  const superseded = new Set<string>();
+  for (const e of store.entries) {
+    if (!invalid.has(e.file) && (e.fm.status === 'active' || e.layer === 'core')) for (const id of supersedesOf(e)) superseded.add(id);
+  }
   const out: Scored[] = [];
   for (const e of store.entries) {
     const fm = e.fm;
-    if (invalid.has(e.file)) continue;
+    if (invalid.has(e.file) || superseded.has(fm.id)) continue;
     if (!(fm.status === 'active' || e.layer === 'core')) continue;
     if (point && !(Array.isArray(fm.triggers) && (fm.triggers.includes(point) || fm.triggers.includes('any')))) continue;
     const text = new Set(tokenize(`${fm.claim ?? ''} ${fm.applies_when ?? ''}`));
@@ -512,7 +528,8 @@ export const MERMAID_LABEL_MAX = 60;
  */
 export function mermaidText(raw: string, max = MERMAID_LABEL_MAX): string {
   let t = oneLine(raw);
-  if (t.length > max) t = `${t.slice(0, max - 1).trimEnd()}…`;
+  const chars = [...t]; // code points, so a cut never splits a surrogate pair
+  if (chars.length > max) t = `${chars.slice(0, max - 1).join('').trimEnd()}…`;
   let out = '';
   for (const ch of t) out += /^[A-Za-z0-9 .,:!?'()\/+=_-]$/.test(ch) ? ch : `#${ch.codePointAt(0)};`;
   return out;
@@ -750,7 +767,7 @@ export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io
       let hops = 1;
       if (flags.hops !== undefined) {
         if (around === undefined) { io.err('wisdom: --hops needs --around <id>'); return 2; }
-        hops = Number(flags.hops);
+        hops = /^\d+$/.test(flags.hops as string) ? Number(flags.hops) : NaN;
         if (!Number.isInteger(hops) || hops < 1) { io.err('wisdom: --hops must be a positive integer'); return 2; }
         hops = Math.min(hops, MAX_HOPS);
       }
