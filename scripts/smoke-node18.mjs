@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+// A Vitest-free runtime smoke for the declared minimum engine, Node 18. CI
+// *compiles* the package on Node 18 but never runs the test suite there:
+// Vitest 5 imports `styleText` from `node:util`, which needs Node 20.12+ (see
+// scripts/check-node-for-tests.mjs). So a regression that breaks only on Node 18
+// would otherwise sail through. This script runs the built `dist/cli.js` through
+// every command on a tiny store, on whatever Node invokes it, and fails loudly if
+// a command errors or drops its key output. It is wired into CI on the Node-18
+// leg only.
+//
+// Because it loads the real built CLI (and so the `yaml` dependency), a
+// Node-20-only runtime API in src/ throws at module load on Node 18 and fails
+// even the first check here.
+//
+// Keep it dependency-free and fast: it is a floor-level smoke, not a second
+// test tier. It intentionally does NOT import Vitest.
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'cli.js');
+
+if (!existsSync(CLI)) {
+  console.error(`smoke-node18: ${CLI} not found — run \`npm run build\` first.`);
+  process.exit(1);
+}
+
+const WISDOM_DIR = mkdtempSync(join(tmpdir(), 'wisdom-smoke-'));
+let failures = 0;
+
+const ENTRY = `---
+id: w-smoke-narrow-test
+kind: technique
+claim: Run the narrow test before the full suite
+applies_when: a change touches one module
+fails_when: the change alters shared fixtures
+opposite:
+  text: Run the full suite first
+  cue: shared fixtures changed
+triggers: [commit]
+tags: [testing, code-review]
+sources:
+  - { kind: lesson, ref: smoke-1, task: smoke-task-1 }
+  - { kind: notebook, ref: smoke-2, task: smoke-task-2 }
+  - { kind: correction, ref: smoke-3, task: smoke-task-3 }
+status: active
+created: 2026-01-01
+updated: 2026-01-01
+---
+`;
+
+/** Run `wisdom <args>` against the temp store; return {status, out}, never throw. */
+function wisdom(args) {
+  try {
+    const stdout = execFileSync(process.execPath, [CLI, ...args], {
+      env: { ...process.env, WISDOM_DIR },
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { status: 0, out: stdout };
+  } catch (err) {
+    return {
+      status: typeof err.status === 'number' ? err.status : 1,
+      out: `${err.stdout ?? ''}${err.stderr ?? ''}`,
+    };
+  }
+}
+
+function check(label, ok, detail) {
+  if (ok) {
+    console.log(`  ok   ${label}`);
+  } else {
+    failures++;
+    console.error(`  FAIL ${label}`);
+    if (detail) console.error(detail.split('\n').slice(0, 6).map((l) => `         ${l}`).join('\n'));
+  }
+}
+
+/** Assert `wisdom <args>` exits `status` and its output contains every needle in `wants`. */
+function expectRun(label, args, wants = [], status = 0) {
+  const r = wisdom(args);
+  const ok = r.status === status && wants.every((w) => r.out.includes(w));
+  check(label, ok, ok ? '' : `\`wisdom ${args.join(' ')}\` exit=${r.status} (wanted ${status})\n${r.out}`);
+  return r;
+}
+
+try {
+  console.log(`smoke-node18: Node ${process.versions.node}, WISDOM_DIR=${WISDOM_DIR}`);
+  mkdirSync(join(WISDOM_DIR, 'techniques'));
+  writeFileSync(join(WISDOM_DIR, 'techniques', 'w-smoke-narrow-test.md'), ENTRY);
+
+  expectRun('--help prints usage', ['--help'], ['wisdom lookup']);
+  expectRun('validate --strict passes on the tiny store', ['validate', '--strict'], ['1 file(s) checked: 0 error(s), 0 warning(s)']);
+  expectRun('list shows the entry', ['list'], ['w-smoke-narrow-test']);
+  expectRun('show prints the entry', ['show', 'w-smoke-narrow-test'], ['opposite: Run the full suite first']);
+  expectRun('lookup finds it by a hyphenated tag', ['lookup', 'please review the code', '--no-log'], ['w-smoke-narrow-test']);
+  expectRun('lookup with no match says so', ['lookup', 'quantum chromodynamics', '--no-log'], ['no matching entry']);
+  expectRun('show of an unknown id exits 1', ['show', 'w-nope'], ['no entry'], 1);
+  expectRun('an unknown command exits 2', ['frobnicate'], ['unknown command'], 2);
+  const logged = wisdom(['lookup', 'narrow test', '--json', '--task', 'smoke']);
+  check('lookup --json returns one hit', logged.status === 0 && JSON.parse(logged.out).length === 1, logged.out);
+  check('lookup wrote the lookup log', existsSync(join(WISDOM_DIR, 'lookups.jsonl')));
+} finally {
+  rmSync(WISDOM_DIR, { recursive: true, force: true });
+}
+
+if (failures > 0) {
+  console.error(`smoke-node18: ${failures} check(s) FAILED`);
+  process.exit(1);
+}
+console.log('smoke-node18: PASS');

@@ -1,0 +1,62 @@
+{
+  "name": "agent-wisdom",
+  "version": "0.1.0",
+  "description": "A read-only, deterministic store of conditional wisdom for AI agents: entries that say when they apply, when they fail, and what the opposite advice is. One dependency (yaml), no embeddings, no network.",
+  "license": "MIT",
+  "author": "Jean Ibarz",
+  "homepage": "https://github.com/jeanibarz/agent-wisdom",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jeanibarz/agent-wisdom.git"
+  },
+  "bugs": "https://github.com/jeanibarz/agent-wisdom/issues",
+  "keywords": [
+    "ai-agents",
+    "llm",
+    "agent-memory",
+    "wisdom",
+    "cli"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "wisdom": "dist/cli.js"
+  },
+  "main": "dist/wisdom.js",
+  "types": "dist/wisdom.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/wisdom.d.ts",
+      "default": "./dist/wisdom.js"
+    }
+  },
+  "files": [
+    "dist",
+    "examples",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc && chmod +x dist/cli.js",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "pretest": "npm run build",
+    "pretest:coverage": "npm run build",
+    "test": "node scripts/check-node-for-tests.mjs && vitest run",
+    "test:coverage": "node scripts/check-node-for-tests.mjs && vitest run --coverage",
+    "test:fast": "node scripts/check-node-for-tests.mjs && vitest run --config vitest.fast.config.ts",
+    "test:watch": "vitest",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@vitest/coverage-v8": "^5.1.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
+  }
+}
