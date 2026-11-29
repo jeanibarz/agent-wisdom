@@ -7,8 +7,9 @@
 // The lookup query is deliberately narrow. A shell command can carry secrets
 // (`curl -H "Authorization: ..."`) and the query is written to the lookup log,
 // so the hook sends ONLY the decision point plus the commit message (-m /
-// --message) or the pull request title (--title), cut to 200 characters. It
-// never sends the rest of the command.
+// --message) or the pull request title (--title / -t) of the one command that
+// is the decision point, cut to 200 characters. Every newline, ; | & ( ) and
+// backtick separates commands, so text from another command is never sent.
 //
 // Settings (see docs/harness-setup.md):
 //   { "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [
@@ -20,22 +21,16 @@ import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const POINTS = [
-  [/\bgit\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*commit\b/, 'commit'],
-  [/\bgh\s+pr\s+create\b/, 'pr-create'],
-  [/\bgh\s+pr\s+merge\b/, 'merge'],
-];
-
-/** The decision point a shell command is at, or null. */
-export function pointFor(command) {
-  for (const [re, point] of POINTS) if (re.test(command)) return point;
-  return null;
-}
-
 const MAX_QUERY = 200;
 const PREFIX = { commit: 'commit', 'pr-create': 'open pull request', merge: 'merge pull request' };
+const SEP = '\0';
 
-/** Split a shell command into words, honouring quotes; unquoted `&&`, `||`, `;` and `|` become `\0` tokens. */
+/**
+ * Split a shell command into words, honouring quotes. Every unquoted newline,
+ * `;`, `|`, `&`, `(`, `)` and backtick is a command separator (a `\0` token).
+ * This deliberately OVER-splits (it also cuts `2>&1`): an extra separator only
+ * shortens the query, while a missed one could let a later command's text in.
+ */
 function tokenize(command) {
   const tokens = [];
   let cur = null;
@@ -48,36 +43,78 @@ function tokenize(command) {
       else if (c === '\\' && quote === '"' && i + 1 < command.length) cur += command[++i];
       else cur += c;
     } else if (c === '"' || c === "'") { quote = c; cur ??= ''; }
-    else if (/\s/.test(c)) push();
-    else if (c === ';' || c === '|' || c === '&') {
-      push();
-      if (c !== '&' || command[i + 1] === '&') { tokens.push('\0'); if (command[i + 1] === c) i++; }
-    } else cur = (cur ?? '') + c;
+    else if (/\s/.test(c) && c !== '\n') push();
+    else if (c === '\n' || c === ';' || c === '|' || c === '&' || c === '(' || c === ')' || c === '`') { push(); tokens.push(SEP); }
+    else cur = (cur ?? '') + c;
   }
   push();
   return tokens;
 }
 
+const GIT_VALUE_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
+
+/** For one command segment: the decision point and the arguments after the verb, or null. */
+function decisionOf(seg) {
+  let i = 0;
+  while (i < seg.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[i])) i++; // leading VAR=value
+  if (seg[i] === 'git') {
+    i++;
+    while (i < seg.length && seg[i].startsWith('-')) i += GIT_VALUE_OPTS.has(seg[i]) ? 2 : 1;
+    if (seg[i] === 'commit') return { point: 'commit', args: seg.slice(i + 1) };
+  } else if (seg[i] === 'gh' && seg[i + 1] === 'pr') {
+    if (seg[i + 2] === 'create') return { point: 'pr-create', args: seg.slice(i + 3) };
+    if (seg[i + 2] === 'merge') return { point: 'merge', args: seg.slice(i + 3) };
+  }
+  return null;
+}
+
+/** The first command segment that is a decision point (of `point`, when given). */
+function findDecision(command, point) {
+  const seg = [];
+  const tokens = [...tokenize(command), SEP];
+  for (const t of tokens) {
+    if (t !== SEP) { seg.push(t); continue; }
+    const d = decisionOf(seg);
+    seg.length = 0;
+    if (d && (!point || d.point === point)) return d;
+  }
+  return null;
+}
+
+/** The decision point a shell command is at, or null. `echo git commit` and `git merge` are not. */
+export function pointFor(command) {
+  return findDecision(command)?.point ?? null;
+}
+
+/** `$(cat <<'EOF' ... EOF)` (the usual way to pass a long message) reduced to its body. */
+function unwrapHeredoc(v) {
+  const m = /^\$\(\s*cat\s+<<-?\s*(['"]?)(\w+)\1[ \t]*\n([\s\S]*?)\n[ \t]*\2\s*\)$/.exec(v);
+  return m ? m[3] : v;
+}
+
 /**
  * The narrow lookup query for a decision point: its fixed words plus the commit
- * message or PR title of the command, at most 200 characters. Nothing else
- * from the command is ever included.
+ * message or PR title of that one command, at most 200 characters. Nothing
+ * else from the command line is ever included.
  */
 export function queryFor(command, point) {
-  const tokens = tokenize(command);
-  const verb = point === 'commit' ? 'commit' : point === 'pr-create' ? 'create' : 'merge';
-  const start = tokens.indexOf(verb);
+  const d = findDecision(command, point);
   const words = [];
-  if (start >= 0) {
-    for (let i = start + 1; i < tokens.length && tokens[i] !== '\0'; i++) {
-      const t = tokens[i];
-      const wantsValue = point === 'commit' ? /^-[a-zA-Z]*m$|^--message$/ : /^--title$|^-t$/;
-      const inline = point === 'commit' ? /^--message=(.*)$/s : /^--title=(.*)$/s;
-      if (wantsValue.test(t) && i + 1 < tokens.length && tokens[i + 1] !== '\0') words.push(tokens[++i]);
-      else if (inline.test(t)) words.push(inline.exec(t)[1]);
+  if (d) {
+    const short = point === 'commit' ? /^-[a-zA-Z]*m(.*)$/s : /^-t(.+)$/s;
+    const flag = point === 'commit' ? '--message' : '--title';
+    const shortAlone = point === 'commit' ? /^-[a-zA-Z]*m$/ : /^-t$/;
+    for (let i = 0; i < d.args.length; i++) {
+      const t = d.args[i];
+      if (point === 'merge') break;
+      let m;
+      if (t === flag || shortAlone.test(t)) { if (i + 1 < d.args.length) words.push(d.args[++i]); }
+      else if (t.startsWith(`${flag}=`)) words.push(t.slice(flag.length + 1));
+      else if (!t.startsWith('--') && (m = short.exec(t))) words.push(m[1]);
     }
   }
-  return `${PREFIX[point]} ${words.join(' ')}`.replace(/\s+/g, ' ').trim().slice(0, MAX_QUERY);
+  const text = words.map(unwrapHeredoc).join(' ');
+  return `${PREFIX[point]} ${text}`.replace(/\s+/g, ' ').trim().slice(0, MAX_QUERY);
 }
 
 /** The hook's stdout for one PreToolUse payload (an object), or '' to add nothing. */

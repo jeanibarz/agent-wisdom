@@ -115,7 +115,7 @@ A problem in the store SHALL surface rather than quietly change what the agent s
 
 <a id="fr-store-002"></a>
 **FR-STORE-002 (Must).** An entry SHALL be a file `<layer>/<id>.md` consisting of a `---` delimited YAML frontmatter block (which SHALL be a mapping) and an optional Markdown body. Only `.md` files directly inside a layer directory SHALL be read, in sorted filename order. A frontmatter block that is not a YAML mapping (a list, a scalar, or empty) SHALL be an error. A UTF-8 byte order mark before the opening `---` SHALL be tolerated.
-*Proven by:* `wisdom.test.ts` → "tolerates a UTF-8 byte order mark before the frontmatter"; "reports unparseable YAML"; "ignores files that are not .md"; "rejects frontmatter that is not a YAML mapping"; "reads the files of a layer in sorted filename order".
+*Proven by:* `wisdom.test.ts` → "tolerates a UTF-8 byte order mark before the frontmatter"; "reports unparseable YAML"; "ignores files that are not .md"; "rejects frontmatter that is not a YAML mapping"; `store-order.test.ts` → "reads the files of a layer in sorted filename order even when the filesystem returns them reversed" (the filesystem is stubbed to return names reversed, because many hosts return them sorted by luck).
 
 <a id="fr-store-003"></a>
 **FR-STORE-003 (Must).** A missing store directory SHALL NOT be an error: `validate` SHALL print a note on stderr and exit 0 (`--json` prints `{ ok: true, exists: false, checked: 0, errors: [], warnings: [] }` on stdout), `list` and `lookup` SHALL behave as an empty store, and no command SHALL create the directory.
@@ -297,8 +297,8 @@ A precedent's body SHALL be printed once.
 *Proven by:* `hooks.test.ts` → "adds matching entries as additionalContext on git commit, and exits 0"; "exits 0 on garbage input, a missing binary, or WISDOM_HOOK_OFF"; "still works when it is run through a symlink".
 
 <a id="fr-hook-003"></a>
-**FR-HOOK-003 (Must).** The lookup query SHALL contain only the decision point's fixed words plus the commit message (`-m`, `--message`) or the pull request title (`--title`), cut to 200 characters. Nothing else from the command SHALL be sent to `wisdom` or reach the lookup log, because a command can carry secrets.
-*Proven by:* `hooks.test.ts` → "sends only the decision point and the commit message or PR title as the query"; "never sends a secret from the rest of the command to the lookup or the log".
+**FR-HOOK-003 (Must).** The lookup query SHALL contain only the decision point's fixed words plus the commit message (`-m`, `--message`) or the pull request title (`--title`), cut to 200 characters. The message and title SHALL be taken only from the one command segment that is the decision point: every unquoted newline, `;`, `|`, `&`, `(`, `)` and backtick separates commands, and the verb SHALL be anchored (`commit` is the subcommand of a `git` at the start of a segment, after git's global options; `pr create` and `pr merge` follow `gh`; `git merge` is not a decision point). Text from any other command SHALL NOT be sent to `wisdom` or reach the lookup log, because a command can carry secrets. The attached forms `-m"msg"` and `-mmsg` are read, and a `$(cat <<'EOF' ... EOF)` message is reduced to its body.
+*Proven by:* `hooks.test.ts` → "sends only the decision point and the commit message or PR title as the query"; "never sends a secret from the rest of the command to the lookup or the log"; "anchors the verb to git or gh pr at the start of a command"; "reads the attached -m form, the -t short title flag and double-quote escapes"; "keeps only the body of the usual heredoc commit message, cut to 200 characters".
 
 ---
 

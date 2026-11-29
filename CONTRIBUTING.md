@@ -55,7 +55,7 @@ Add a one-line entry under the `## [Unreleased]` section of [CHANGELOG.md](CHANG
 
 Only the maintainer releases. The workflow `.github/workflows/release.yml` publishes with npm Trusted Publishing (OIDC, no stored token) from a version tag, so the first publish has to bootstrap the package.
 
-1. **First publish, once, from a maintainer's machine.** The package does not exist on npm yet, so make the first release by hand: `npm login`, then `npm run build && npm test`, then `npm publish --access public`. Tag that same commit `v0.1.0` afterwards.
+1. **First publish, once, from a maintainer's machine.** The package does not exist on npm yet, so make the first release by hand: `npm login`, then `npm run build && npm test`, then `npm publish --access public`. Tag that same commit `v0.1.0` afterwards. Pushing that tag starts `release.yml`, and that run is expected to fail at `npm publish` because the version already exists (and, before step 2, no trusted publisher is configured); cancel it. Every later release bumps the version first.
 2. **Configure Trusted Publishing.** On npmjs.com, open the package's settings and add a Trusted Publisher: provider GitHub Actions, repository `jeanibarz/agent-wisdom`, workflow `release.yml`, environment `release`. Also create the `release` environment in the GitHub repository settings (Settings, Environments), since the publish job names it.
 3. **From then on, releases come only from CI.** Update `package.json` and `CHANGELOG.md` (move `[Unreleased]` under the new version), commit, then push a tag `vX.Y.Z` whose name equals `v` plus the `package.json` version. The workflow refuses a tag that does not match, runs the full Node/OS matrix, then publishes. Do not publish from a laptop again.
 

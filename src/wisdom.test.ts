@@ -678,8 +678,12 @@ describe('what the store reads', () => {
   });
 
   it('reads the files of a layer in sorted filename order', () => {
-    for (const n of ['w-c', 'w-a', 'w-b']) write('techniques', n, entry({ id: n }));
-    expect(JSON.parse(run(['list', '--json']).out).map((e: { id: string }) => e.id)).toEqual(['w-a', 'w-b', 'w-c']);
+    // 25 names in a shuffled, non-sorted creation order: a filesystem is very unlikely to hand them back sorted by luck.
+    const names = Array.from({ length: 25 }, (_, i) => `w-n${String(i).padStart(2, '0')}`);
+    const shuffled = names.map((_, i) => names[(i * 7 + 3) % 25]);
+    expect(shuffled).not.toEqual(names);
+    for (const n of shuffled) write('techniques', n, entry({ id: n }));
+    expect(JSON.parse(run(['list', '--json']).out).map((e: { id: string }) => e.id)).toEqual(names);
   });
 });
 

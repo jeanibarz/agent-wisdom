@@ -69,7 +69,7 @@ A `PreToolUse` hook on the Bash tool can run the lookup when the agent is about 
 
 - It **never blocks**: it always exits 0 and never returns a permission decision. On bad input, a missing `wisdom`, or a timeout (5 s) it prints nothing.
 - It prints nothing when there is no match, so a quiet store costs the agent no context.
-- **It sends a narrow query, never the whole command.** A shell command can carry secrets (`curl -H "Authorization: ..."`), and the query is written to `lookups.jsonl`. The hook sends only the decision point's fixed words plus the commit message (`-m`/`--message`) or the pull request title (`--title`), cut to 200 characters. Nothing else from the command leaves the hook. Be aware that a commit message or PR title you write is still sent and logged.
+- **It sends a narrow query, never the whole command.** A shell command can carry secrets (`curl -H "Authorization: ..."`), and the query is written to `lookups.jsonl`. The hook sends only the decision point's fixed words plus the commit message (`-m`/`--message`) or the pull request title (`--title`), cut to 200 characters, from the one command that is the decision point (newlines, `;`, `&`, `|`, parentheses and backticks all separate commands). Nothing else from the command line leaves the hook. Be aware that a commit message or PR title you write is still sent and logged.
 - It logs through `wisdom lookup --role hook`, so `lookups.jsonl` shows what the hook looked up and returned.
 
 Copy the script somewhere stable, then merge this into `.claude/settings.json` (project) or `~/.claude/settings.json` (all projects), replacing `/ABSOLUTE/PATH`:
