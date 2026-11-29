@@ -29,13 +29,13 @@ Verify: `wisdom validate --strict` prints `N file(s) checked: 0 error(s), 0 warn
 
 ### Claude Code
 
-Put the contract where Claude Code auto-loads standing instructions. Simplest, per project:
+Put the contract where Claude Code auto-loads standing instructions. Copy **only §1–§5** of this repository's `AGENTS.md`: §6 is the contributor guide for this repository and does not belong in your project. Simplest, per project:
 
 ```sh
-cp <path-to-agent-wisdom>/AGENTS.md ./AGENTS.md && ln -s AGENTS.md CLAUDE.md
+sed '/^## 6\. /,$d' <path-to-agent-wisdom>/AGENTS.md > ./AGENTS.md && ln -s AGENTS.md CLAUDE.md
 ```
 
-or, for every project, the same files under `~/.claude/`. If the project already has a `CLAUDE.md`, append sections 2, 3 and 5 of this repository's `AGENTS.md` to it rather than replacing it.
+(the `sed` drops everything from the `## 6.` heading on). For every project, do the same under `~/.claude/`. If the project already has a `CLAUDE.md`, append sections 2, 3 and 5 of `AGENTS.md` to it rather than replacing it.
 
 ### Codex CLI
 
@@ -69,7 +69,7 @@ A `PreToolUse` hook on the Bash tool can run the lookup when the agent is about 
 
 - It **never blocks**: it always exits 0 and never returns a permission decision. On bad input, a missing `wisdom`, or a timeout (5 s) it prints nothing.
 - It prints nothing when there is no match, so a quiet store costs the agent no context.
-- It uses the command text as the situation. For `git commit -m "..."` that includes the commit message, which is what makes the match useful.
+- **It sends a narrow query, never the whole command.** A shell command can carry secrets (`curl -H "Authorization: ..."`), and the query is written to `lookups.jsonl`. The hook sends only the decision point's fixed words plus the commit message (`-m`/`--message`) or the pull request title (`--title`), cut to 200 characters. Nothing else from the command leaves the hook. Be aware that a commit message or PR title you write is still sent and logged.
 - It logs through `wisdom lookup --role hook`, so `lookups.jsonl` shows what the hook looked up and returned.
 
 Copy the script somewhere stable, then merge this into `.claude/settings.json` (project) or `~/.claude/settings.json` (all projects), replacing `/ABSOLUTE/PATH`:
@@ -129,6 +129,7 @@ Each line is `{"ts", "task", "repo", "role", "point", "query", "returned": [{"id
 | Symptom | Cause |
 |---|---|
 | `wisdom: note: store directory ... does not exist` | `WISDOM_DIR` is unset and `~/.agent-wisdom` is missing, or it points at the wrong place. |
+| `error: WISDOM_DIR ... is not a directory` (validate) or the same as a stderr note (list, lookup) | `WISDOM_DIR` names a file, not a directory. Lookup still answers "no matching entry" so hooks never break. |
 | `wisdom: note: N entries failed validation and were skipped` | Run `wisdom validate`: those entries are invisible to lookup until fixed. |
 | Lookup returns nothing for a situation you expected to match | Matching is on words of at least 3 letters in `claim`, `applies_when` and tags. Put the words people use for the situation in `applies_when` and `tags`. |
 | The hook adds nothing | `wisdom` is not on the hook's PATH (set `WISDOM_BIN`), or `WISDOM_HOOK_OFF=1` is set, or the command is not a commit, `gh pr create` or `gh pr merge`. |

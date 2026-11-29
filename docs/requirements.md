@@ -95,12 +95,12 @@ The store SHALL have four layers (`core/`, `values/`, `techniques/`, `precedents
 
 <a id="dp-9"></a>
 ### DP-9: Source independence — warnings by default, errors under strict — **Must**
-An `active` technique or value SHOULD have at least 3 independent sources from at least 2 different tasks. `validate` SHALL warn when it does not and SHALL turn that warning into an error under `--strict`. Sources SHALL be de-duplicated by (kind, ref, task) before counting, and all `wisdom-kb` sources together SHALL count as one source contributing at most one task.
-**Rationale:** One bad afternoon repeated three times in the same task is one data point, not three. Requiring several tasks guards against turning an incident into a rule. It is a warning by default so a curator can still draft an entry from thin evidence, and an error under `--strict` so a gate (CI, a promotion step) can insist on it. `wisdom-kb` documents (auto-generated topic summaries) are derived from other sources, so counting each one as independent would count the same evidence repeatedly.
+An `active` technique or value SHOULD have at least 3 independent sources from at least 2 different tasks. `validate` SHALL warn when it does not and SHALL turn that warning into an error under `--strict`. Sources SHALL be de-duplicated by (kind, ref, task) before counting, and all `wisdom-kb` sources together SHALL count as **one** source contributing at most one task. This is the deliberately stricter reading: it is not "each `wisdom-kb` document counts once", it is "all of them together count once".
+**Rationale:** One bad afternoon repeated three times in the same task is one data point, not three. Requiring several tasks guards against turning an incident into a rule. It is a warning by default so a curator can still draft an entry from thin evidence, and an error under `--strict` so a gate (CI, a promotion step) can insist on it. `wisdom-kb` documents are deterministic topic co-occurrence summaries ("X recurs across N knowledge bases"), derived from the same underlying material, so several of them are not independent evidence and counting each as a source would count the same evidence repeatedly. The stricter reading was chosen over the per-document one, which was left open in the design discussion.
 
 <a id="dp-10"></a>
 ### DP-10: Never silently mislead the agent — **Must**
-A problem in the store SHALL surface rather than quietly change what the agent sees. A lookup that skips an invalid entry SHALL say so on stderr and point to `wisdom validate`; a layer that is not a directory SHALL be an error, not a crash; an unknown option SHALL be refused.
+A problem in the store SHALL surface rather than quietly change what the agent sees. A lookup that skips an invalid entry SHALL say so on stderr and point to `wisdom validate`; a layer path, or a `WISDOM_DIR`, that is not a directory SHALL be reported, not crash or masquerade as an empty store; an unknown option SHALL be refused.
 **Rationale:** An entry that disappears from lookups because of a typo in its frontmatter is invisible damage: the agent proceeds without advice it was meant to have. A one-line note costs nothing and lets the curator find the broken file.
 
 ---
@@ -114,11 +114,11 @@ A problem in the store SHALL surface rather than quietly change what the agent s
 *Proven by:* `wisdom.test.ts` → "defaults to ~/.agent-wisdom, resolved against the injected HOME"; "honours WISDOM_DIR, trimmed, and treats a blank value as unset"; "expands a leading ~ against the injected HOME"; `cli.test.ts` → "expands a leading ~ in $WISDOM_DIR against HOME"; "defaults to ~/.agent-wisdom when WISDOM_DIR is unset".
 
 <a id="fr-store-002"></a>
-**FR-STORE-002 (Must).** An entry SHALL be a file `<layer>/<id>.md` consisting of a `---` delimited YAML frontmatter block (which SHALL be a mapping) and an optional Markdown body. Only `.md` files directly inside a layer directory SHALL be read, in sorted filename order. A UTF-8 byte order mark before the opening `---` SHALL be tolerated.
-*Proven by:* `wisdom.test.ts` → "tolerates a UTF-8 byte order mark before the frontmatter"; "reports unparseable YAML".
+**FR-STORE-002 (Must).** An entry SHALL be a file `<layer>/<id>.md` consisting of a `---` delimited YAML frontmatter block (which SHALL be a mapping) and an optional Markdown body. Only `.md` files directly inside a layer directory SHALL be read, in sorted filename order. A frontmatter block that is not a YAML mapping (a list, a scalar, or empty) SHALL be an error. A UTF-8 byte order mark before the opening `---` SHALL be tolerated.
+*Proven by:* `wisdom.test.ts` → "tolerates a UTF-8 byte order mark before the frontmatter"; "reports unparseable YAML"; "ignores files that are not .md"; "rejects frontmatter that is not a YAML mapping"; "reads the files of a layer in sorted filename order".
 
 <a id="fr-store-003"></a>
-**FR-STORE-003 (Must).** A missing store directory SHALL NOT be an error: `validate` SHALL print a note and exit 0, `list` and `lookup` SHALL behave as an empty store, and no command SHALL create the directory.
+**FR-STORE-003 (Must).** A missing store directory SHALL NOT be an error: `validate` SHALL print a note on stderr and exit 0 (`--json` prints `{ ok: true, exists: false, checked: 0, errors: [], warnings: [] }` on stdout), `list` and `lookup` SHALL behave as an empty store, and no command SHALL create the directory.
 *Proven by:* `wisdom.test.ts` → "treats a missing store directory as a note, exit 0"; "on a missing store: no match, exit 0, and creates nothing"; `cli.test.ts` → "never creates a missing store directory on lookup".
 
 <a id="fr-store-004"></a>
@@ -128,6 +128,10 @@ A problem in the store SHALL surface rather than quietly change what the agent s
 <a id="fr-store-005"></a>
 **FR-STORE-005 (Must).** The YAML parser SHALL be run with `logLevel: 'error'`, so a YAML warning is never printed by any command. `validate` SHALL report each YAML warning as a `warning` on the file that produced it.
 *Proven by:* `wisdom.test.ts` → "reports YAML warnings in validate but never prints them during lookup".
+
+<a id="fr-store-006"></a>
+**FR-STORE-006 (Must).** When the store path exists but is not a directory (for example `WISDOM_DIR` names a regular file), `validate` SHALL print `error: WISDOM_DIR <path> is not a directory` (JSON: `ok: false`, `checked: 0`, one error) and exit 1. `list` and `lookup` SHALL print `wisdom: note: WISDOM_DIR <path> is not a directory (nothing to read)` on stderr and otherwise behave as an empty store: `lookup` still prints `no matching entry` and exits 0 (so a hook never breaks), and writes no log. This is part of [DP-10](#dp-10).
+*Proven by:* `wisdom.test.ts` → "is a validate error with exit 1"; "is a stderr note for list and lookup, and lookup still answers with no entry, exit 0, and logs nothing".
 
 ### 4.2 Entry schema
 
@@ -160,7 +164,7 @@ The full field list with examples is in [`entry-format.md`](./entry-format.md). 
 ### 4.3 `validate`
 
 <a id="fr-validate-001"></a>
-**FR-VALIDATE-001 (Must).** `wisdom validate [--strict] [--json]` SHALL check every file and exit 1 when there is at least one error, else 0. `--strict` SHALL turn every warning into an error. Human output SHALL be one `error:` or `warning:` line per issue, then `N file(s) checked: E error(s), W warning(s)`. `--json` SHALL print `{ ok, store, exists, checked, errors, warnings }`.
+**FR-VALIDATE-001 (Must).** `wisdom validate [--strict] [--json]` SHALL check every file and exit 1 when there is at least one error, else 0. `--strict` SHALL turn every warning into an error. Human output SHALL be one `error:` or `warning:` line per issue, then `N file(s) checked: E error(s), W warning(s)`. `--json` SHALL print `{ ok, store, exists, checked, errors, warnings }`, including for a missing store (`checked: 0`).
 *Proven by:* `wisdom.test.ts` → "warns on fewer than 3 sources, exit 0; --strict makes it exit 1"; "prints human output with counts".
 
 <a id="fr-validate-002"></a>
@@ -197,7 +201,8 @@ The full field list with examples is in [`entry-format.md`](./entry-format.md). 
 
 <a id="fr-show-001"></a>
 **FR-SHOW-001 (Must).** `wisdom show <id> [--json]` SHALL print one entry or precedent in full and SHALL exit 1 when the id is unknown, and 2 when no id is given.
-*Proven by:* `wisdom.test.ts` → "shows an entry in human and JSON form"; "exits 1 for an unknown id"; "exits 2 when show gets no id".
+A precedent's body SHALL be printed once.
+*Proven by:* `wisdom.test.ts` → "shows an entry in human and JSON form"; "prints the precedent body exactly once"; "exits 1 for an unknown id"; "exits 2 when show gets no id".
 
 <a id="fr-show-002"></a>
 **FR-SHOW-002 (Must).** In `show --json`, the computed `layer` and `body` SHALL win over any frontmatter keys of the same name.
@@ -272,19 +277,36 @@ The full field list with examples is in [`entry-format.md`](./entry-format.md). 
 *Proven by:* `wisdom.test.ts` → "documents all commands in --help"; `cli.test.ts` → "prints help, and exits 2 with no command".
 
 <a id="fr-cli-003"></a>
-**FR-CLI-003 (Must).** Results SHALL go to stdout and errors and notes to stderr, so a hook can capture stdout as context.
-*Proven by:* `cli.test.ts` → "writes errors to stderr and keeps stdout clean".
+**FR-CLI-003 (Must).** Results SHALL go to stdout and errors and notes (including the missing-store note of [FR-STORE-003](#fr-store-003)) to stderr, so a hook can capture stdout as context. The one exception is `validate`, whose findings are its result and go to stdout.
+*Proven by:* `cli.test.ts` → "writes errors to stderr and keeps stdout clean"; `wisdom.test.ts` → "treats a missing store directory as a note, exit 0".
 
 <a id="fr-cli-004"></a>
 **FR-CLI-004 (Must).** `dist/cli.js` SHALL be an executable file starting with `#!/usr/bin/env node`, a thin wrapper that calls `runWisdomCli` and sets the exit code; the build SHALL set its executable bit.
 *Proven by:* `cli.test.ts` → "is an executable file with a node shebang".
+
+### 4.9 The example Claude Code hook
+
+[`examples/hooks/claude-code/wisdom-pretooluse.mjs`](../examples/hooks/claude-code/wisdom-pretooluse.mjs) is an example, shipped in the package, not part of the core. These requirements pin its safety properties.
+
+<a id="fr-hook-001"></a>
+**FR-HOOK-001 (Must).** The hook SHALL act only on a Bash command that is a `git commit` (point `commit`), `gh pr create` (`pr-create`) or `gh pr merge` (`merge`), and SHALL add nothing for any other command or tool. It SHALL add context only when the lookup returns an entry.
+*Proven by:* `hooks.test.ts` → "recognises commit, pr-create and merge, and ignores other commands"; "prints nothing for a command that is not a decision point"; "prints nothing and exits 0 when nothing matches".
+
+<a id="fr-hook-002"></a>
+**FR-HOOK-002 (Must).** The hook SHALL never block: it SHALL always exit 0 and never emit a permission decision, whatever its input, even when `wisdom` is missing or fails. `WISDOM_HOOK_OFF=1` SHALL switch it off; `WISDOM_BIN` SHALL name the `wisdom` executable to run (default `wisdom`). It SHALL work when run through a symlink.
+*Proven by:* `hooks.test.ts` → "adds matching entries as additionalContext on git commit, and exits 0"; "exits 0 on garbage input, a missing binary, or WISDOM_HOOK_OFF"; "still works when it is run through a symlink".
+
+<a id="fr-hook-003"></a>
+**FR-HOOK-003 (Must).** The lookup query SHALL contain only the decision point's fixed words plus the commit message (`-m`, `--message`) or the pull request title (`--title`), cut to 200 characters. Nothing else from the command SHALL be sent to `wisdom` or reach the lookup log, because a command can carry secrets.
+*Proven by:* `hooks.test.ts` → "sends only the decision point and the commit message or PR title as the query"; "never sends a secret from the rest of the command to the lookup or the log".
 
 ---
 
 ## 5. Non-functional requirements
 
 <a id="nfr-perf-001"></a>
-**NFR-PERF-001 (Should).** A `lookup` over a store of up to about 1,000 entries SHOULD complete in well under a second on a developer machine. The tool reads the whole store on every call (plain `fs`, no cache), which is what keeps it stateless.
+**NFR-PERF-001 (Should).** A `lookup` over a store of up to about 1,000 entries SHOULD complete in well under a second on a developer machine. The tool reads the whole store on every call (plain `fs`, no cache), which is what keeps it stateless. The test uses a 2 s bound so that a slow CI runner does not flake; it guards against order-of-magnitude regressions, not against a few hundred milliseconds.
+*Proven by:* `wisdom.test.ts` → "looks up in a 1,000-entry store in well under 2 seconds".
 
 <a id="nfr-port-001"></a>
 **NFR-PORT-001 (Must).** The tool SHALL run on Node.js ≥ 18 as an ESM package. CI exercises Linux and macOS on Node 18, 20, 22 and 24. Because the test runner (Vitest) needs Node 20.12+ ([the guard](../scripts/check-node-for-tests.mjs)), the Node-18 leg runs a Vitest-free smoke of the built CLI ([`scripts/smoke-node18.mjs`](../scripts/smoke-node18.mjs)) instead of the suite, so the minimum engine is executed and not merely compiled.
@@ -296,6 +318,7 @@ The full field list with examples is in [`entry-format.md`](./entry-format.md). 
 
 <a id="nfr-safe-001"></a>
 **NFR-SAFE-001 (Must).** The tool SHALL NOT read or write outside the store directory, except for reading its own code and its dependency. It SHALL NOT execute anything found in an entry; entry text is data and is printed, never interpreted.
+*Checked by:* the write side by `wisdom.test.ts` → "leaves every entry file byte-identical after every command; only lookups.jsonl is written". The read side has no test: it holds because every filesystem path in `src/wisdom.ts` is built from the resolved store directory, and it is checked by code review. No code path calls `eval`, `Function`, or a child process.
 
 <a id="nfr-maint-001"></a>
 **NFR-MAINT-001 (Should).** The whole mechanism SHALL stay in `src/wisdom.ts`, with `src/cli.ts` a thin wrapper, and the core SHALL name no harness: no `KOOKR_*` or other product-specific variable, command or path appears in `src/`.

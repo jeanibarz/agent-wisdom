@@ -41,14 +41,14 @@ Either point at an existing store (`export WISDOM_DIR=/path/to/store`) or start 
 
 The required step is putting the "look up at decision points, read applies/fails/cue, say which entry you applied" contract where the harness reads standing instructions. **Never at task start.**
 
-- **Claude Code:** `cp <repo>/AGENTS.md ./AGENTS.md && ln -s AGENTS.md CLAUDE.md` (project), or the same in `~/.claude/`. If a `CLAUDE.md` already exists, append sections 2, 3 and 5 of this repo's `AGENTS.md`; do not replace theirs.
+- **Claude Code:** copy **only §1–§5** of this repo's `AGENTS.md` (§6 is the contributor guide for this repository): `sed '/^## 6\. /,$d' <repo>/AGENTS.md > ./AGENTS.md && ln -s AGENTS.md CLAUDE.md` (project), or the same in `~/.claude/`. If a `CLAUDE.md` already exists, append sections 2, 3 and 5 of this repo's `AGENTS.md`; do not replace theirs.
 - **Codex CLI:** append the "Wisdom store (read-only)" block from `docs/harness-setup.md` to `~/.codex/AGENTS.md`.
 - **Both:** `ln -s AGENTS.md CLAUDE.md` lets one file serve both.
 - **Critic / reviewer subagents:** add the one-line prompt from `docs/harness-setup.md#a-critic-or-reviewer-subagent` (run `wisdom lookup ... --point review --role critic`, cite the id that changed the verdict).
 
 ## 5. The hook (optional, Claude Code only)
 
-Copy `examples/hooks/claude-code/wisdom-pretooluse.mjs` somewhere stable, merge the `PreToolUse` block from `docs/harness-setup.md` into `.claude/settings.json` (or `~/.claude/settings.json`) replacing `/ABSOLUTE/PATH`. Explain what it does: at `git commit`, `gh pr create` and `gh pr merge` it runs the lookup and adds any entries as context. It **never blocks** (always exits 0), and says nothing when nothing matches. `WISDOM_HOOK_OFF=1` switches it off. If `wisdom` is not on the hook's PATH, set `WISDOM_BIN`. Test it by hand:
+Copy `examples/hooks/claude-code/wisdom-pretooluse.mjs` somewhere stable, merge the `PreToolUse` block from `docs/harness-setup.md` into `.claude/settings.json` (or `~/.claude/settings.json`) replacing `/ABSOLUTE/PATH`. Explain what it does: at `git commit`, `gh pr create` and `gh pr merge` it runs the lookup and adds any entries as context. It **never blocks** (always exits 0), says nothing when nothing matches, and sends only a narrow query (the decision point plus the commit message or PR title, at most 200 characters) so no secret in the rest of the command reaches the lookup log. `WISDOM_HOOK_OFF=1` switches it off. If `wisdom` is not on the hook's PATH, set `WISDOM_BIN`. Test it by hand:
 
 ```sh
 echo '{"tool_name":"Bash","tool_input":{"command":"git commit -m \"change one module\""}}' | node /ABSOLUTE/PATH/wisdom-pretooluse.mjs

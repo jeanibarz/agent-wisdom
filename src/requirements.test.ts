@@ -10,6 +10,16 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const doc = readFileSync(join(root, 'docs', 'requirements.md'), 'utf-8');
 const src = (file: string) => readFileSync(join(root, 'src', file), 'utf-8');
 
+/** The titles of the tests in a file: `it('…'`, `test('…'`, `describe('…'` and `it.each(…)('…', (`. */
+function titles(file: string): Set<string> {
+  const out = new Set<string>();
+  const re = /(?:\b(?:it|test|describe)|\))\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*,/g;
+  for (let m = re.exec(src(file)); m; m = re.exec(src(file))) out.add(m[2].replace(/\\(['"`])/g, '$1'));
+  // Row labels of the validate table: `['label', 'layer', ...]`, cited as "reports %s" rows.
+  for (const m of src(file).matchAll(/^\s*\['([^']+)', '(?:techniques|values|precedents)',/gm)) out.add(m[1]);
+  return out;
+}
+
 /** The requirement blocks: from each `**ID (Priority).**` marker to the next anchor or heading. */
 function blocks(): { id: string; text: string }[] {
   const out: { id: string; text: string }[] = [];
@@ -28,11 +38,11 @@ describe('docs/requirements.md', () => {
       const parts = proof.split(/`([\w.-]+\.test\.ts)`/); // [before, file, after, file, after...]
       for (let i = 1; i < parts.length; i += 2) {
         const file = parts[i];
-        const source = src(file);
+        const known = titles(file);
         for (const t of parts[i + 1].matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
           const title = t[1].replace(/\\"/g, '"');
           cited++;
-          if (!source.includes(title)) missing.push(`${id}: ${file} has no test titled "${title}"`);
+          if (!known.has(title)) missing.push(`${id}: ${file} has no test titled "${title}"`);
         }
       }
     }

@@ -34,6 +34,8 @@ export interface Issue { level: 'error' | 'warning'; file: string; message: stri
 export interface Store {
   dir: string;
   exists: boolean;
+  /** True when `dir` exists but is not a directory (for example `WISDOM_DIR` names a regular file). */
+  notDirectory: boolean;
   /** Number of `.md` files read, including the ones that failed to parse. */
   checked: number;
   entries: Entry[];
@@ -163,8 +165,12 @@ export function effectiveSources(sources: any[]): { count: number; tasks: number
 }
 
 export function loadStore(dir: string): Store {
-  const store: Store = { dir, exists: false, checked: 0, entries: [], precedents: [], issues: [], invalid: [] };
-  try { store.exists = statSync(dir).isDirectory(); } catch { store.exists = false; }
+  const store: Store = { dir, exists: false, notDirectory: false, checked: 0, entries: [], precedents: [], issues: [], invalid: [] };
+  try {
+    const st = statSync(dir);
+    store.exists = st.isDirectory();
+    store.notDirectory = !st.isDirectory();
+  } catch { store.exists = false; }
   if (!store.exists) return store;
   const add = (level: Issue['level'], file: string, message: string) => store.issues.push({ level, file, message });
   const seen = new Map<string, string>();
@@ -314,7 +320,6 @@ function renderEntry(e: Entry, score?: number): string {
   const fm = e.fm;
   if (e.layer === 'precedents') {
     const lines = [`${fm.id} [precedent, ${fm.ruling}]${fm.winner ? ` ${fm.winner} beats ${fm.loser}` : ''}`, `  situation: ${oneLine(fm.situation)}`, `  cue: ${oneLine(fm.cue)}`];
-    if (e.body) lines.push(`  ${oneLine(e.body)}`);
     return lines.join('\n');
   }
   const lines = [`${fm.id} [${fm.kind}${score !== undefined ? `, score ${score}` : ''}] ${oneLine(fm.claim)}`,
@@ -338,13 +343,21 @@ export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io
   const json = flags.json === true;
   const dir = resolveStoreDir(env);
   const store = loadStore(dir);
-  const noStore = `wisdom: note: store directory ${dir} does not exist (nothing to read)`;
+  const noStore = store.notDirectory
+    ? `wisdom: note: WISDOM_DIR ${dir} is not a directory (nothing to read)`
+    : `wisdom: note: store directory ${dir} does not exist (nothing to read)`;
   const printJson = (v: unknown) => io.out(JSON.stringify(v, null, 2));
 
   switch (cmd) {
     case 'validate': {
+      if (store.notDirectory) {
+        const message = `WISDOM_DIR ${dir} is not a directory`;
+        if (json) printJson({ ok: false, store: dir, exists: false, checked: 0, errors: [{ file: '.', message }], warnings: [] });
+        else io.out(`error: ${message}`);
+        return 1;
+      }
       if (!store.exists) {
-        if (json) printJson({ ok: true, store: dir, exists: false, errors: [], warnings: [] }); else io.out(noStore);
+        if (json) printJson({ ok: true, store: dir, exists: false, checked: 0, errors: [], warnings: [] }); else io.err(noStore);
         return 0;
       }
       const strict = flags.strict === true;
@@ -363,7 +376,7 @@ export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io
     case 'list': {
       const layer = flags.layer;
       if (layer !== undefined && !LAYERS.includes(layer as Layer)) { io.err(`wisdom: --layer must be one of ${LAYERS.join('|')}`); return 2; }
-      if (!store.exists) { if (json) printJson([]); else io.out(noStore); return 0; }
+      if (!store.exists) { io.err(noStore); if (json) printJson([]); return 0; }
       let all = [...store.entries, ...store.precedents];
       if (layer) all = all.filter((e) => e.layer === layer);
       if (typeof flags.status === 'string') all = all.filter((e) => e.fm.status === flags.status);
@@ -401,6 +414,7 @@ export function runWisdomCli(argv: string[], opts: { env?: NodeJS.ProcessEnv; io
       if (store.invalid.length) {
         io.err(`wisdom: note: ${store.invalid.length} entr${store.invalid.length === 1 ? 'y' : 'ies'} failed validation and ${store.invalid.length === 1 ? 'was' : 'were'} skipped; run \`wisdom validate\``);
       }
+      if (store.notDirectory) io.err(noStore);
       const hits = lookupEntries(store, query, point).slice(0, limit);
       if (flags['no-log'] !== true && store.exists) {
         try {

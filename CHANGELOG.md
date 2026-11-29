@@ -20,8 +20,9 @@ First release. `wisdom` is a read-only command over a directory of conditional e
 - **A deterministic, offline lookup.** Keyword match over `claim`, `applies_when` and tags, at most 3 results, possibly none; no model, no embeddings, no network ([DP-3](docs/requirements.md#dp-3), [DP-4](docs/requirements.md#dp-4)).
 - **A lookup log.** Each lookup appends one JSON line to `<store>/lookups.jsonl`, labelled with `task` (`--task` or `$WISDOM_TASK`), `repo` (`--repo` or `$WISDOM_REPO`) and `role` (`--role`). It fails open and `--no-log` turns it off.
 - **Source independence.** `validate` warns when an active technique or value has fewer than 3 sources or sources from fewer than 2 tasks; `--strict` makes that an error ([DP-9](docs/requirements.md#dp-9)).
+- **`WISDOM_DIR` pointing at a regular file** is a `validate` error (exit 1) and a stderr note for `list` and `lookup`, which still answer with no entry and exit 0 ([FR-STORE-006](docs/requirements.md#fr-store-006)).
 - **A library entry point** (`import { loadStore, lookupEntries, resolveStoreDir, runWisdomCli, ... } from 'agent-wisdom'`) with types.
-- **Documentation and examples:** a requirements document, a getting-started guide, the entry format, harness setup for Claude Code and Codex (with an example `PreToolUse` hook that never blocks), a rationale, a synthetic example store passing `validate --strict`, and three Claude Code skills (`agent-wisdom-explain`, `agent-wisdom-setup`, `agent-wisdom-write-entry`).
+- **Documentation and examples:** a requirements document, a getting-started guide, the entry format, harness setup for Claude Code and Codex (with an example `PreToolUse` hook that never blocks and sends only the decision point plus the commit message or PR title as its query), a rationale, a synthetic example store passing `validate --strict`, and three Claude Code skills (`agent-wisdom-explain`, `agent-wisdom-setup`, `agent-wisdom-write-entry`).
 
 ### Changed (relative to the prototype this package was extracted from)
 

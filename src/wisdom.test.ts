@@ -68,7 +68,12 @@ describe('validate', () => {
     rmSync(dir, { recursive: true });
     const r = run(['validate']);
     expect(r.code).toBe(0);
-    expect(r.out).toContain('does not exist');
+    expect(r.err).toContain('does not exist');
+    expect(r.out).toBe('');
+    expect(JSON.parse(run(['validate', '--json']).out)).toMatchObject({ ok: true, exists: false, checked: 0, errors: [], warnings: [] });
+    const l = run(['list']);
+    expect(l.err).toContain('does not exist');
+    expect(l.out).toBe('');
   });
 
   it.each([
@@ -631,5 +636,85 @@ describe('usage errors', () => {
     expect(run(['lookup', 'narrow', '--role', 'bogus']).err).toContain('--role must be one of');
     expect(run(['lookup', 'narrow', '--limit', '1.5']).code).toBe(2);
     expect(run(['lookup', 'narrow', '--limit', 'abc']).code).toBe(2);
+  });
+});
+
+describe('show on a precedent', () => {
+  it('prints the precedent body exactly once', () => {
+    seed();
+    mkdirSync(join(dir, 'precedents'), { recursive: true });
+    writeFileSync(join(dir, 'precedents', 'p-one.md'), `---\n${yamlOf({ id: 'p-one', situation: 'speed vs safety', ruling: 'win', winner: 'w-alpha', loser: 'w-beta', cue: 'blast radius', created: '2026-02-01', sources: SRC3 })}\n---\nUnique body sentence.\n`);
+    const out = run(['show', 'p-one']).out;
+    expect(out.match(/Unique body sentence\./g)?.length).toBe(1);
+    expect(out).toContain('p-one [precedent, win] w-alpha beats w-beta');
+    expect(out).toContain('situation: speed vs safety');
+  });
+});
+
+describe('what the store reads', () => {
+  const raw = (layer: string, name: string, text: string) => { mkdirSync(join(dir, layer), { recursive: true }); writeFileSync(join(dir, layer, name), text); };
+
+  it('ignores files that are not .md', () => {
+    write('techniques', 'w-alpha', entry());
+    raw('techniques', 'notes.txt', 'not an entry');
+    raw('techniques', '.DS_Store', 'junk');
+    raw('techniques', 'w-alpha.md.bak', `---\n${yamlOf(entry())}\n---\n`);
+    const r = JSON.parse(run(['validate', '--json']).out);
+    expect(r.checked).toBe(1);
+    expect(r.errors).toEqual([]);
+  });
+
+  it('rejects frontmatter that is not a YAML mapping', () => {
+    raw('techniques', 'w-list.md', '---\n- a\n- b\n---\n');
+    raw('techniques', 'w-scalar.md', '---\njust some text\n---\n');
+    raw('techniques', 'w-empty.md', '---\n\n---\n');
+    const r = validateJson();
+    expect(r.code).toBe(1);
+    expect(r.errors.map((e) => `${e.file}: ${e.message}`).sort()).toEqual([
+      'techniques/w-empty.md: frontmatter must be a YAML mapping',
+      'techniques/w-list.md: frontmatter must be a YAML mapping',
+      'techniques/w-scalar.md: frontmatter must be a YAML mapping',
+    ]);
+  });
+
+  it('reads the files of a layer in sorted filename order', () => {
+    for (const n of ['w-c', 'w-a', 'w-b']) write('techniques', n, entry({ id: n }));
+    expect(JSON.parse(run(['list', '--json']).out).map((e: { id: string }) => e.id)).toEqual(['w-a', 'w-b', 'w-c']);
+  });
+});
+
+describe('WISDOM_DIR that is not a directory', () => {
+  let file: string;
+  beforeEach(() => { file = join(dir, 'plain-file'); writeFileSync(file, 'not a store'); });
+  const runAt = (args: string[]) => run(args, { WISDOM_DIR: file });
+
+  it('is a validate error with exit 1', () => {
+    const r = runAt(['validate']);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`error: WISDOM_DIR ${file} is not a directory`);
+    const j = JSON.parse(runAt(['validate', '--json']).out);
+    expect(j).toMatchObject({ ok: false, exists: false, checked: 0 });
+    expect(j.errors[0].message).toBe(`WISDOM_DIR ${file} is not a directory`);
+  });
+
+  it('is a stderr note for list and lookup, and lookup still answers with no entry, exit 0, and logs nothing', () => {
+    const l = runAt(['list']);
+    expect(l).toMatchObject({ code: 0, out: '' });
+    expect(l.err).toContain('is not a directory');
+    const k = runAt(['lookup', 'narrow test']);
+    expect(k.code).toBe(0);
+    expect(k.out.trim()).toBe('no matching entry');
+    expect(k.err).toContain('is not a directory');
+    expect(readFileSync(file, 'utf-8')).toBe('not a store');
+  });
+});
+
+describe('performance', () => {
+  it('looks up in a 1,000-entry store in well under 2 seconds', () => {
+    for (let i = 0; i < 1000; i++) write('techniques', `w-e${i}`, entry({ id: `w-e${i}`, claim: `claim number ${i} about topic${i % 50}` }));
+    const t0 = Date.now();
+    const r = run(['lookup', 'topic7 claim', '--no-log']);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(r.out).toContain('topic7');
   });
 });

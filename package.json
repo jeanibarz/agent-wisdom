@@ -35,6 +35,7 @@
   "files": [
     "dist",
     "examples",
+    "!examples/store/lookups.jsonl",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"

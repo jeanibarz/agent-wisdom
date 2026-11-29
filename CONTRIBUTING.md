@@ -51,6 +51,14 @@ The published package has exactly one runtime dependency, `yaml` (requirements *
 
 Add a one-line entry under the `## [Unreleased]` section of [CHANGELOG.md](CHANGELOG.md) for any user-facing change.
 
+## Releasing
+
+Only the maintainer releases. The workflow `.github/workflows/release.yml` publishes with npm Trusted Publishing (OIDC, no stored token) from a version tag, so the first publish has to bootstrap the package.
+
+1. **First publish, once, from a maintainer's machine.** The package does not exist on npm yet, so make the first release by hand: `npm login`, then `npm run build && npm test`, then `npm publish --access public`. Tag that same commit `v0.1.0` afterwards.
+2. **Configure Trusted Publishing.** On npmjs.com, open the package's settings and add a Trusted Publisher: provider GitHub Actions, repository `jeanibarz/agent-wisdom`, workflow `release.yml`, environment `release`. Also create the `release` environment in the GitHub repository settings (Settings, Environments), since the publish job names it.
+3. **From then on, releases come only from CI.** Update `package.json` and `CHANGELOG.md` (move `[Unreleased]` under the new version), commit, then push a tag `vX.Y.Z` whose name equals `v` plus the `package.json` version. The workflow refuses a tag that does not match, runs the full Node/OS matrix, then publishes. Do not publish from a laptop again.
+
 ## Pull requests
 
 Build the PR body from [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md), keeping the `<!-- kookr:check:… -->` markers verbatim. A checked box asserts that the evidence is in the diff; a struck box with a one-line reason is an explicit waiver.

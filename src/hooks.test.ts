@@ -2,7 +2,7 @@
 // create, and never blocks. It runs the built CLI through WISDOM_BIN.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,8 +15,8 @@ let store: string;
 beforeAll(() => { store = mkdtempSync(join(tmpdir(), 'agent-wisdom-hook-')); cpSync(join(root, 'examples', 'store'), store, { recursive: true }); });
 afterAll(() => { rmSync(store, { recursive: true, force: true }); });
 
-function runHook(payload: unknown, env: Record<string, string> = {}) {
-  const r = spawnSync(process.execPath, [hook], {
+function runHook(payload: unknown, env: Record<string, string> = {}, script = hook) {
+  const r = spawnSync(process.execPath, [script], {
     input: typeof payload === 'string' ? payload : JSON.stringify(payload),
     env: { ...process.env, WISDOM_BIN: join(root, 'dist', 'cli.js'), WISDOM_DIR: store, WISDOM_TASK: 'hook-test', ...env },
     encoding: 'utf-8',
@@ -54,7 +54,7 @@ describe('examples/hooks/claude-code/wisdom-pretooluse.mjs', () => {
   });
 
   it('prints nothing and exits 0 when nothing matches', () => {
-    const r = runHook(bash('gh pr create --title "quantum chromodynamics"'));
+    const r = runHook(bash('gh pr merge 12 --squash'));
     expect(r.code).toBe(0);
     expect(r.out).toBe('');
   });
@@ -63,5 +63,39 @@ describe('examples/hooks/claude-code/wisdom-pretooluse.mjs', () => {
     expect(runHook('not json').code).toBe(0);
     expect(runHook(bash('git commit -m x'), { WISDOM_BIN: '/nonexistent/wisdom' })).toMatchObject({ code: 0, out: '' });
     expect(runHook(bash('git commit -m "change one module"'), { WISDOM_HOOK_OFF: '1' })).toMatchObject({ code: 0, out: '' });
+  });
+
+  it('still works when it is run through a symlink', () => {
+    const link = join(store, 'linked-hook.mjs');
+    symlinkSync(hook, link);
+    const r = runHook(bash('git commit -m "change one module"'), {}, link);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out).hookSpecificOutput.additionalContext).toContain('w-narrow-test-first');
+  });
+
+  it('sends only the decision point and the commit message or PR title as the query', async () => {
+    const { queryFor } = await import(hook);
+    expect(queryFor('git commit -m "change one module"', 'commit')).toBe('commit change one module');
+    expect(queryFor("git commit -am 'fix parser' --no-verify", 'commit')).toBe('commit fix parser');
+    expect(queryFor('git commit --message="two words"', 'commit')).toBe('commit two words');
+    expect(queryFor('git commit -m one -m two', 'commit')).toBe('commit one two');
+    expect(queryFor('gh pr create --title "Add a thing" --body "secret body"', 'pr-create')).toBe('open pull request Add a thing');
+    expect(queryFor('gh pr create --title=Short', 'pr-create')).toBe('open pull request Short');
+    expect(queryFor('gh pr merge 12 --squash', 'merge')).toBe('merge pull request');
+    expect(queryFor('git commit -m "ok" && curl -m 5 http://x', 'commit')).toBe('commit ok');
+    expect(queryFor(`git commit -m "${'x'.repeat(500)}"`, 'commit').length).toBe(200);
+  });
+
+  it('never sends a secret from the rest of the command to the lookup or the log', () => {
+    const cmd = 'git commit -m "change one module" && curl -H "Authorization: Bearer x" -d token=hunter2 https://example.test';
+    const r = runHook(bash(cmd));
+    expect(r.code).toBe(0);
+    expect(r.out).not.toMatch(/Bearer|hunter2|Authorization|curl/);
+    const log = readFileSync(join(store, 'lookups.jsonl'), 'utf-8');
+    expect(log).not.toMatch(/Bearer|hunter2|Authorization|curl/);
+    expect(log).toContain('commit change one module');
+    const noMessage = runHook(bash('gh pr create -H "Authorization: Bearer x" --fill'));
+    expect(noMessage.out).not.toContain('Bearer');
+    expect(readFileSync(join(store, 'lookups.jsonl'), 'utf-8')).not.toMatch(/Bearer|Authorization/);
   });
 });
