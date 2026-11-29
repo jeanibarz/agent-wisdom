@@ -389,10 +389,19 @@ export function lookupEntries(store: Store, query: string, point?: string): Scor
   const qt = tokenize(query);
   const qset = new Set(qt);
   const invalid = new Set(store.invalid);
-  // An entry replaced by a valid, served entry is not served, even a core entry (served whatever its status).
+  // An entry replaced, directly or through a chain of valid entries, by a valid served entry is not served,
+  // even a core entry (served whatever its status). A candidate replacement hides nothing.
+  const valid = new Map<string, Entry>();
+  for (const e of store.entries) if (!invalid.has(e.file) && isStr(e.fm.id)) valid.set(e.fm.id, e);
   const superseded = new Set<string>();
-  for (const e of store.entries) {
-    if (!invalid.has(e.file) && (e.fm.status === 'active' || e.layer === 'core')) for (const id of supersedesOf(e)) superseded.add(id);
+  const queue: string[] = [];
+  for (const e of valid.values()) if (e.fm.status === 'active' || e.layer === 'core') queue.push(...supersedesOf(e));
+  while (queue.length) {
+    const id = queue.pop()!;
+    if (superseded.has(id)) continue;
+    superseded.add(id);
+    const replaced = valid.get(id);
+    if (replaced) queue.push(...supersedesOf(replaced));
   }
   const out: Scored[] = [];
   for (const e of store.entries) {

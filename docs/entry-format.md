@@ -48,7 +48,7 @@ Optional prose body: reasoning, an example, a counter-example.
 | `applies_when`, `fails_when` | Non-blank. An entry without a failure condition is a platitude. | error |
 | `opposite.text`, `opposite.cue` | Required for value and technique; optional for core. | error |
 | `opposite.entry` | A string id of an existing entry, not the entry itself. If the entry it names names a third entry as *its* opposite, the pair disagrees. | error; a disagreeing pair: warning |
-| `supersedes` | Optional. A list of ids of existing core, value or technique entries, never the entry itself, never forming a cycle. Every entry it names must have `status: retired`; if not, the error is on the old entry, so `lookup` skips it and keeps serving the new one. `lookup` also stops serving a superseded core entry (core entries are otherwise served whatever their status) once its replacement is active or core. | error |
+| `supersedes` | Optional. A list of ids of existing core, value or technique entries, never the entry itself, never forming a cycle. Every entry it names must have `status: retired`; if not, the error is on the old entry, so `lookup` skips it and keeps serving the new one. `lookup` also stops serving a superseded core entry (core entries are otherwise served whatever their status) once a replacement, direct or through a chain of `supersedes`, is active or core. | error |
 | `promotes` | Optional, **value entries only**. A non-blank string: the name of the value the entry serves (`recoverability`). A label, not an id. | error |
 | `triggers` | Non-empty list from the allowed set. `any` matches every `--point`. | error |
 | `tags` | A list of strings. | error; a tag that can never match: warning |

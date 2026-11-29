@@ -159,6 +159,16 @@ describe('link checks across files', () => {
     expect(lookupEntries(loadStore(dir), 'report the checks').map((h) => h.entry.id)).toEqual(['w-core-new', 'w-core-old']);
   });
 
+  it('does not serve a core entry replaced through a chain of retired replacements', () => {
+    write('core', 'w-a', entry('w-a', { kind: 'core', claim: 'Report the checks you ran', status: 'retired' }));
+    tech('w-b', { claim: 'Report the checks', status: 'retired', supersedes: ['w-a'] });
+    tech('w-c', { claim: 'Report the checks you ran and skipped', supersedes: ['w-b'] });
+    expect(issues().errors).toEqual([]);
+    const r = run(['lookup', 'report the checks', '--json', '--no-log']);
+    expect(JSON.parse(r.out).map((h: { id: string }) => h.id)).toEqual(['w-c']);
+    expect(r.err).toBe('');
+  });
+
   it('reports a cycle in supersedes on every member of it', () => {
     tech('w-a', { status: 'retired', supersedes: ['w-b'] });
     tech('w-b', { status: 'retired', supersedes: ['w-c'] });
