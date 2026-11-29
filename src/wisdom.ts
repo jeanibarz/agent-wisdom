@@ -8,7 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
+  appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
   realpathSync, rmdirSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -401,12 +401,13 @@ function tagMatches(tag: string, queryTokens: Set<string>): boolean {
   return parts.length > 0 && parts.every((p) => queryTokens.has(p));
 }
 
-export function lookupEntries(store: Store, query: string, point?: string): Scored[] {
-  const qt = tokenize(query);
-  const qset = new Set(qt);
+/**
+ * The ids lookup leaves out because they are replaced: an entry replaced,
+ * directly or through a chain of valid entries, by a valid served entry, even a
+ * core entry (served whatever its status). A candidate replacement hides nothing.
+ */
+export function supersededIds(store: Store): Set<string> {
   const invalid = new Set(store.invalid);
-  // An entry replaced, directly or through a chain of valid entries, by a valid served entry is not served,
-  // even a core entry (served whatever its status). A candidate replacement hides nothing.
   const valid = new Map<string, Entry>();
   for (const e of store.entries) if (!invalid.has(e.file) && isStr(e.fm.id)) valid.set(e.fm.id, e);
   const superseded = new Set<string>();
@@ -419,6 +420,14 @@ export function lookupEntries(store: Store, query: string, point?: string): Scor
     const replaced = valid.get(id);
     if (replaced) queue.push(...supersedesOf(replaced));
   }
+  return superseded;
+}
+
+export function lookupEntries(store: Store, query: string, point?: string): Scored[] {
+  const qt = tokenize(query);
+  const qset = new Set(qt);
+  const invalid = new Set(store.invalid);
+  const superseded = supersededIds(store);
   const out: Scored[] = [];
   for (const e of store.entries) {
     const fm = e.fm;
@@ -938,6 +947,26 @@ function placement(dir: string, layer: Layer): ApplyRefusal | null {
   return null;
 }
 
+/**
+ * Refuses an approval log that is not a regular file of the store: appending
+ * follows a symlink, so `approvals.jsonl -> core/w-x.md` would write into core.
+ */
+function logPlacement(dir: string): ApplyRefusal | null {
+  const log = join(dir, APPROVAL_LOG);
+  let st;
+  try { st = lstatSync(log); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return refuse('io', `cannot inspect ${APPROVAL_LOG}: ${(e as Error).message}`);
+  }
+  if (!st.isSymbolicLink()) return null; // a directory or other non-file fails the append, which refuses cleanly
+  let real = '';
+  try { real = realpathSync(log); } catch { /* dangling */ }
+  let realCore = join(realpathSync(dir), 'core');
+  try { realCore = realpathSync(join(dir, 'core')); } catch { /* no core/ yet */ }
+  if (real && within(realCore, real)) return refuse('core', `${APPROVAL_LOG} is a symlink into core/; apply never writes core`);
+  return refuse('outside-store', `${APPROVAL_LOG} is a symlink (to ${real || 'nothing'}); it must be a regular file in the store`);
+}
+
 const sha256 = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
 const refuse = (reason: string, ...errors: string[]): ApplyRefusal => ({ ok: false, reason, errors });
 
@@ -1021,6 +1050,10 @@ export function applyEntry(dir: string, entry: Buffer, approval: unknown, opts: 
       // Validate the store as it would be after the write. Strict: a warning counts. Only what this
       // apply brings counts: any issue on the written file, or an issue elsewhere the store did not have.
       const after = loadStore(dir, { file, text: entry.toString('utf-8') });
+      // A replacement chain can hide a core entry without naming it (A supersedes a retired B that supersedes core C).
+      const hiddenBefore = supersededIds(before);
+      const newlyHidden = [...supersededIds(after)].filter((h) => coreIds.has(h) && !hiddenBefore.has(h)).sort(cmp);
+      if (newlyHidden.length) return refuse('core', `this entry would stop lookup serving the core entr${newlyHidden.length === 1 ? 'y' : 'ies'} ${newlyHidden.join(', ')} (through a supersedes chain); a core entry is replaced only by hand`);
       const key = (i: Issue) => `${i.file}\0${i.message}`;
       const had = new Set(before.issues.filter((i) => i.file !== file).map(key));
       const added = after.issues.filter((i) => i.file === file || !had.has(key(i)));
@@ -1028,7 +1061,7 @@ export function applyEntry(dir: string, entry: Buffer, approval: unknown, opts: 
 
       // The layer directory must really be the layer: a techniques/ or values/ that is a symlink into
       // core/ would land the entry in core, and one that points elsewhere would write outside the store.
-      const placed = placement(dir, layer);
+      const placed = placement(dir, layer) ?? logPlacement(dir);
       if (placed) return placed;
       const target = join(dir, file);
       let previous: Buffer | null = null;

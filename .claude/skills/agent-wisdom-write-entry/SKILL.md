@@ -4,7 +4,8 @@ description: >-
   Help someone turn an experience, a lesson, a review comment or a rule of thumb
   into a good agent-wisdom conditional entry — find the opposite and the cue,
   reject platitudes, require independent sources, pick triggers and tags, write
-  the file, and validate it with `wisdom validate --strict`. Use when the user
+  the file outside the store, produce an approval record, and write it into the
+  store with `wisdom apply` (never by editing the store). Use when the user
   says "write a wisdom entry", "add this to my wisdom store", "turn this lesson
   into an entry", "is this a good entry", or pastes an experience they want
   agents to benefit from next time.

@@ -212,6 +212,27 @@ describe('wisdom apply: refusals change nothing', () => {
     expect(readdirSync(join(dir, 'core', 'sub'))).toEqual([]);
   });
 
+  it('refuses an approval log that is a symlink, into core/ or anywhere else', () => {
+    seed();
+    symlinkSync(join('core', 'w-core.md'), join(dir, 'approvals.jsonl'));
+    const r = refused(text(fm({ id: 'w-gamma' })), 'core');
+    expect(r.err).toContain('approvals.jsonl is a symlink into core/');
+    unlinkSync(join(dir, 'approvals.jsonl'));
+    symlinkSync(join(work, 'elsewhere.jsonl'), join(dir, 'approvals.jsonl'));
+    refused(text(fm({ id: 'w-gamma' })), 'outside-store');
+    expect(existsSync(join(work, 'elsewhere.jsonl'))).toBe(false);
+  });
+
+  it('refuses an entry that would hide a core entry through a supersedes chain', () => {
+    seed();
+    put('core/w-core.md', text(fm({ id: 'w-core', kind: 'core', claim: 'Never fabricate results', opposite: undefined, sources: [], status: 'retired' })));
+    // A retired entry already names the core entry: it hides nothing while it is not served.
+    put('techniques/w-middle.md', text(fm({ id: 'w-middle', status: 'retired', supersedes: ['w-core'] })));
+    expect(run(['validate', '--strict']).code).toBe(0);
+    const r = refused(text(fm({ id: 'w-top', supersedes: ['w-middle'] })), 'core');
+    expect(r.err).toContain('would stop lookup serving the core entry w-core');
+  });
+
   it('refuses a layer directory that resolves outside the store', () => {
     seed();
     const elsewhere = mkdtempSync(join(tmpdir(), 'agent-wisdom-elsewhere-'));

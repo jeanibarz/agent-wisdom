@@ -23,9 +23,15 @@ Please include enough detail to reproduce the issue — affected version, a desc
 
 ## What is in scope
 
-`agent-wisdom` reads a local directory of files and prints text. It runs no server and makes no network call. Reports we are most interested in include: a crafted entry or path that makes `wisdom` read or write outside the store directory, execute something, or crash in a way that blocks an agent's work; a problem in the published package's contents or release workflow; and a vulnerability in the `yaml` dependency that is reachable through an entry file.
+`agent-wisdom` reads a local directory of files and prints text. It runs no server and makes no network call. Its one write path, `wisdom apply`, writes a value or technique entry with an approval record, never the core layer, and runs `git` (without a shell) when the store is a git repository. Reports we are most interested in include:
 
-Entry text is data: it is printed to an agent's context and never interpreted by the tool. A malicious entry in a store you control is out of scope, but note that an agent will read what `wisdom lookup` returns, so keep the store as trusted as the instructions you give your agents.
+- a crafted entry, path or symlink that makes `wisdom` read or write outside the store directory, write into `core/`, execute something, or crash in a way that blocks an agent's work;
+- a way to change an entry through `wisdom apply` without a valid approval record, or without its line in `approvals.jsonl`;
+- a way to change `core/` that the pinned core fingerprint (`WISDOM_CORE_FINGERPRINT`) does not detect;
+- a problem in the published package's contents or release workflow;
+- a vulnerability in the `yaml` dependency that is reachable through an entry file.
+
+Entry text is data: it is printed to an agent's context and never interpreted by the tool. A malicious entry in a store you control is out of scope, but note that an agent will read what `wisdom lookup` returns, so keep the store as trusted as the instructions you give your agents. The approval record is checked for shape, not for truth: whoever can run `wisdom apply` can write an approval, so keep the review that produces approvals outside the agents being reviewed, and pin the core fingerprint where those agents cannot change it.
 
 ## What to Expect
 
