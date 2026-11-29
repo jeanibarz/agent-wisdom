@@ -186,7 +186,7 @@ describe('the hook query is built from git state, never from the command', () =>
     for (const c of cases) runHook(bash(c, repo));
     const log = readFileSync(join(store, 'lookups.jsonl'), 'utf-8');
     expect(log).not.toMatch(/SECRET|Bearer|Authorization|curl|hunter/);
-  });
+  }, 30_000); // spawns the hook ~24 times; slow CI runners need more than the 5 s default
 });
 
 describe('what counts as a decision point (detection only)', () => {
