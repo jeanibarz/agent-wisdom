@@ -144,8 +144,9 @@ export function pointFor(command) {
 /** Run git without a shell; returns trimmed stdout, or '' on any failure. */
 function git(args, cwd, env) {
   try {
-    const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
-    return r.status === 0 ? (r.stdout ?? '').trim() : '';
+    // maxBuffer: a large staged set must not kill git and drop every path word.
+    const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout: 2000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    return r.status === 0 ? (r.stdout ?? '') : '';
   } catch {
     return '';
   }
@@ -153,7 +154,7 @@ function git(args, cwd, env) {
 
 /** Words of a path or branch name: split on `/`, `.`, `-`, `_` and whitespace. */
 function wordsOf(text) {
-  return text.split(/[\/._\-\s]+/).filter(Boolean);
+  return text.split(/[\/._\-\s"'`]+/).filter(Boolean);
 }
 
 /**
@@ -164,10 +165,11 @@ function wordsOf(text) {
 export function queryFor(point, cwd = process.cwd(), env = process.env) {
   const words = [];
   if (point === 'commit') {
-    const paths = git(['diff', '--cached', '--name-only'], cwd, env).split('\n').filter(Boolean).slice(0, MAX_PATHS);
+    // -z: NUL-separated, unquoted names, so unusual characters arrive as themselves.
+    const paths = git(['diff', '--cached', '--name-only', '-z'], cwd, env).split('\0').filter(Boolean).slice(0, MAX_PATHS);
     for (const p of paths) words.push(...wordsOf(p));
   } else {
-    const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd, env);
+    const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd, env).trim();
     if (branch && branch !== 'HEAD') words.push(...wordsOf(branch));
   }
   const unique = [...new Set(words)];
@@ -197,9 +199,9 @@ export function contextFor(payload, env = process.env) {
 }
 
 async function main() {
-  let raw = '';
-  for await (const chunk of process.stdin) raw += chunk;
   try {
+    let raw = '';
+    for await (const chunk of process.stdin) raw += chunk;
     const out = contextFor(JSON.parse(raw));
     if (out) process.stdout.write(out + '\n');
   } catch { /* fail open: a hook must never break the agent */ }

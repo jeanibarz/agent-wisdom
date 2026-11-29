@@ -105,6 +105,19 @@ describe('the hook query is built from git state, never from the command', () =>
     expect(logLines().at(-1).query).toBe(q);
   });
 
+  it('reads unusual staged file names as themselves, not git-quoted', async () => {
+    const odd = mkdtempSync(join(tmpdir(), 'agent-wisdom-odd-'));
+    try {
+      git(['init', '-q', '-b', 'main'], odd);
+      writeFileSync(join(odd, 'r\u00e9sum\u00e9-notes.md'), 'x');
+      writeFileSync(join(odd, 'say "hi".txt'), 'x');
+      git(['add', '.'], odd);
+      const { queryFor } = await import(hook);
+      const q: string = queryFor('commit', odd);
+      expect(q).toBe('commit r\u00e9sum\u00e9 notes md say hi txt');
+    } finally { rmSync(odd, { recursive: true, force: true }); }
+  });
+
   it('contains the branch words for pr-create and merge', async () => {
     const { queryFor } = await import(hook);
     expect(queryFor('pr-create', repo)).toBe('open pull request feature review helper v2');

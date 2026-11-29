@@ -9,6 +9,18 @@ versions are listed plainly.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-29
+
+### Fixed
+
+- **The example Claude Code hook reads unusual file names as themselves.** It now lists staged paths with `git diff --cached --name-only -z`. Before, git quoted names with non-ASCII characters or quotes (`"r\303\251sum\303\251.md"`), so their words could never match an entry. Quote characters are also dropped when a name is split into words.
+- **A large staged set no longer empties the query.** The hook gives git a 16 MiB output buffer. Before, more than 1 MiB of names killed git and the query fell back to the fixed words only.
+- **The hook always exits 0.** Reading the hook input now sits inside the same error guard as everything else, so a broken input stream can never fail the hook.
+
+### Changed
+
+- This is the first release published from CI through npm Trusted Publishing, with provenance. No change to the `wisdom` command.
+
 ## [0.1.0] - 2026-11-29
 
 First release. `wisdom` is a read-only command over a directory of conditional entries; it started as a read-path prototype inside a larger agent orchestrator and is now a standalone package.
