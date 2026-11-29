@@ -369,7 +369,7 @@ describe('resolveStoreDir', () => {
 describe('cli misc', () => {
   it('documents all commands in --help', () => {
     const r = run(['--help']);
-    for (const c of ['validate', 'list', 'show', 'lookup', '--strict', '--no-log', '--point']) expect(r.out).toContain(c);
+    for (const c of ['validate', 'list', 'show', 'lookup', 'graph', '--strict', '--no-log', '--point', '--around', '--hops', '--format']) expect(r.out).toContain(c);
   });
   it('rejects unknown commands and options', () => {
     expect(run(['frobnicate']).code).toBe(2);
@@ -611,7 +611,7 @@ describe('reads never change entries', () => {
       return out;
     };
     const before = snapshot();
-    for (const args of [['validate', '--strict'], ['list'], ['show', 'w-alpha'], ['lookup', 'narrow test'], ['lookup', 'deploy risk', '--point', 'merge']]) run(args);
+    for (const args of [['validate', '--strict'], ['list'], ['show', 'w-alpha'], ['lookup', 'narrow test'], ['lookup', 'deploy risk', '--point', 'merge'], ['graph'], ['graph', '--json', '--around', 'w-alpha', '--hops', '3']]) run(args);
     expect(snapshot()).toEqual(before);
     expect(readdirSync(dir).sort()).toEqual(['core', 'lookups.jsonl', 'precedents', 'techniques', 'values']);
   });

@@ -38,12 +38,12 @@ For each entry returned (at most 3):
 
 1. **Check `applies`** against your actual situation. If it does not describe what you are doing, set the entry aside.
 2. **Check `fails`.** If your situation matches the failure condition, the entry does not apply here.
-3. **Use the `cue` to choose between the entry and its `opposite`.** The cue is a fact you can observe ("shared fixtures changed"). If it holds, follow the opposite; if not, follow the claim. If the opposite names an entry id, `wisdom show <id>` reads it.
+3. **Use the `cue` to choose between the entry and its `opposite`.** The cue is a fact you can observe ("shared fixtures changed"). If it holds, follow the opposite; if not, follow the claim. If the opposite names an entry id, `wisdom show <id>` reads it, and `wisdom graph --around <id>` shows the precedents that ruled between the two.
 4. **An empty result means proceed without it.** `no matching entry` is a valid answer, not a failure and not a reason to search again with different words until something appears. Never invent an entry, never paraphrase an advice into an id that does not exist, and never present your own opinion as something the store said.
 
 **Say which entry you applied.** When an entry changes what you do, name its id in your commit message, PR description, plan or reply ("per w-narrow-test-first: ran the module tests before the full suite"). When you set one aside, one clause is enough ("w-full-suite-first did not apply: no shared fixture changed"). Naming the id makes the decision reviewable.
 
-**The store is read-only for you in 0.1.** Do not create, edit, rename, or delete entry files, and do not append to the lookup log by hand. If you think an entry is wrong or a lesson deserves one, say so in your final report so a human can write it ([§4](#4-how-to-write-a-good-entry-humans-and-curators)).
+**The store is read-only for you.** Do not create, edit, rename, or delete entry files, and do not append to the lookup log by hand. If you think an entry is wrong or a lesson deserves one, say so in your final report so a human can write it ([§4](#4-how-to-write-a-good-entry-humans-and-curators)).
 
 ## 4. How to write a good entry (humans and curators)
 
@@ -64,6 +64,7 @@ Rules of thumb:
 - **Sources are required, and they must be independent.** An `active` technique or value wants at least 3 sources from at least 2 different tasks ([DP-9](docs/requirements.md#dp-9)). One incident cited three times is one source.
 - **Tags are words someone would type.** Use words of 3+ letters; a hyphenated tag (`code-review`) matches when all its parts are in the situation text. `ci` can never match (`wisdom validate` warns).
 - **Ids are chosen, not derived:** `w-<slug>` for entries, `p-<slug>` for precedents, equal to the filename. Never rename one: other entries point at it.
+- **Replace, don't rewrite:** when an entry stops being true, write the new one with `supersedes: [<old id>]` and set the old one to `retired`. `validate` insists on both.
 - **Start as `candidate`**, promote to `active` when the sources are in, and set `retired` rather than deleting when it stops being true.
 - **Finish with `wisdom validate --strict`.** Zero errors and zero warnings.
 
@@ -77,7 +78,8 @@ LOOK UP     wisdom lookup "<situation in plain words>" --point <trigger>
 READ        applies? -> fails? -> cue picks the entry or its opposite
 EMPTY       "no matching entry" = proceed without it; never invent one
 SAY         name the entry id you applied (or set aside) in the commit / PR / plan / reply
-WRITE       you don't: the store is read-only for agents in 0.1; report a missing lesson instead
+WRITE       you don't: the store is read-only for agents; report a missing lesson instead
+LINKS       wisdom graph --around <id>  # what an entry opposes, supersedes, and which precedents rule on it
 CHECK       wisdom validate --strict   # curators: 0 errors, 0 warnings
 ```
 

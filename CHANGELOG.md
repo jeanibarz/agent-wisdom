@@ -9,6 +9,28 @@ versions are listed plainly.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
+Entries can now link to each other by id, `validate` checks those links, and `wisdom graph` draws them. The links live in the files' frontmatter and the graph is built in memory on each call: there is no graph database and no index ([NG-005](docs/requirements.md#ng-005)).
+
+### Added
+
+- **Typed links** ([FR-LINK-001..011](docs/requirements.md#fr-link-001)), all optional:
+  - `supersedes: [w-id, ...]` on a core, value or technique entry: this entry replaces the older ones.
+  - `promotes: <string>` on a value entry: the name of the value it serves.
+  - `distinguishes: <p-id>` on a precedent: it narrows an earlier `draw` or `open` precedent by its own cue.
+  - `dissent: [{ by, claim, ref? }]` on a precedent: a recorded disagreement with the ruling. `by` is a role or reviewer label, not a person.
+- **New `validate` errors:** a dangling or wrong-kind id in `supersedes` or `distinguishes`; a link that names its own file (including `opposite.entry`), and a precedent whose `winner` is its `loser`; a cycle in `supersedes` or in `distinguishes`, reported on every file of the cycle; a superseded entry that is not `retired`, reported on the old entry so `lookup` skips it and keeps serving the new one; distinguishing a `win` precedent; a malformed `dissent` item; and a link field on the wrong kind of file (`promotes` off a value entry, `supersedes` on a precedent, `distinguishes` or `dissent` on an entry).
+- **A new `validate` warning:** the two sides of an opposite pair disagree (A names B as its opposite while B names a third entry). A one-sided link is fine.
+- **`wisdom graph [--around <id>] [--hops N] [--format mermaid|json] [--json]`** ([FR-GRAPH-001..006](docs/requirements.md#fr-graph-001)). Nodes are entries and precedents (plus one leaf per dissent); edges are `opposes`, `decides` (role `winner` or `loser`), `supersedes`, `distinguishes` and `dissent`. `--around` walks links in both directions; `--hops` defaults to 1 and is capped at 3. The output is sorted and deterministic, and the Mermaid diagram uses synthetic node ids and escaped, shortened labels, so text in an entry cannot change the diagram. Exit 1 for an unknown `--around` id, 2 for a usage error, 0 with an empty graph on an empty store. It writes nothing, not even the lookup log.
+- **`show` prints the typed links** of an entry or precedent.
+- **The example store demonstrates the links:** `w-prefer-reversible-steps` has `promotes: recoverability`, and the precedent has a `dissent`, beside the existing opposite pair. It still passes `validate --strict`.
+- **The library exports** `buildGraph`, `renderMermaid`, `mermaidText` and `cycleGroups`, with their types.
+
+### Changed
+
+- An entry with one of the new link errors is skipped by `lookup`, like any entry that fails validation ([FR-LOOKUP-001](docs/requirements.md#fr-lookup-001)). The new fields are optional, so a store that passed `validate` in 0.1 still passes unless it has one of the three new checks on old fields: an `opposite.entry` that names its own entry (error), a precedent whose `winner` equals its `loser` (error), or an opposite pair that disagrees (a warning, so an error under `--strict`).
+
 ## [0.1.1] - 2026-11-29
 
 ### Fixed

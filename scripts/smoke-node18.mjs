@@ -99,6 +99,13 @@ try {
   expectRun('lookup with no match says so', ['lookup', 'quantum chromodynamics', '--no-log'], ['no matching entry']);
   expectRun('show of an unknown id exits 1', ['show', 'w-nope'], ['no entry'], 1);
   expectRun('an unknown command exits 2', ['frobnicate'], ['unknown command'], 2);
+  writeFileSync(join(WISDOM_DIR, 'techniques', 'w-smoke-old.md'), ENTRY.replace('id: w-smoke-narrow-test', 'id: w-smoke-old').replace('status: active', 'status: retired'));
+  writeFileSync(join(WISDOM_DIR, 'techniques', 'w-smoke-narrow-test.md'), ENTRY.replace('triggers: [commit]', 'supersedes: [w-smoke-old]\ntriggers: [commit]'));
+  expectRun('validate --strict passes with a supersedes link', ['validate', '--strict'], ['2 file(s) checked: 0 error(s), 0 warning(s)']);
+  expectRun('graph prints a Mermaid flowchart with the link', ['graph'], ['flowchart LR', '-->|supersedes|']);
+  const graph = wisdom(['graph', '--json', '--around', 'w-smoke-old', '--hops', '2']);
+  check('graph --json walks the link backwards', graph.status === 0 && JSON.parse(graph.out).nodes.length === 2, graph.out);
+  expectRun('graph --around an unknown id exits 1', ['graph', '--around', 'w-nope'], ['no entry or precedent'], 1);
   const logged = wisdom(['lookup', 'narrow test', '--json', '--task', 'smoke']);
   check('lookup --json returns one hit', logged.status === 0 && JSON.parse(logged.out).length === 1, logged.out);
   check('lookup wrote the lookup log', existsSync(join(WISDOM_DIR, 'lookups.jsonl')));

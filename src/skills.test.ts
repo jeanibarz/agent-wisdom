@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 // guard checks every SKILL.md: frontmatter shape, real commands, real paths.
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const skillsDir = join(root, '.claude', 'skills');
-const COMMANDS = ['validate', 'list', 'show', 'lookup'];
+const COMMANDS = ['validate', 'list', 'show', 'lookup', 'graph'];
 
 function skillFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((e) => {

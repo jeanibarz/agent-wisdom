@@ -90,6 +90,20 @@ describe('dist/cli.js (spawned process)', () => {
     expect(line).toMatchObject({ task: 'task-7', repo: 'org/repo', role: 'hook', returned: [{ id: 'w-alpha' }] });
   });
 
+  it('runs graph end to end: Mermaid on stdout, exit 1 for an unknown id, exit 2 for a usage error', () => {
+    put('techniques', 'w-alpha', fm({ opposite: { text: 't', cue: 'c', entry: 'w-beta' } }));
+    put('techniques', 'w-beta', fm({ id: 'w-beta', opposite: { text: 't', cue: 'c', entry: 'w-alpha' } }));
+    const g = wisdom(['graph']);
+    expect(g.code).toBe(0);
+    expect(g.err).toBe('');
+    expect(g.out).toBe('flowchart LR\n  n0["w-alpha<br/>technique, active<br/>Run the narrow test before the full suite"]\n  n1["w-beta<br/>technique, active<br/>Run the narrow test before the full suite"]\n  n0 <-->|opposes| n1\n');
+    const u = wisdom(['graph', '--around', 'w-ghost']);
+    expect(u.code).toBe(1);
+    expect(u.out).toBe('');
+    expect(u.err).toContain('no entry or precedent with id');
+    expect(wisdom(['graph', '--hops', '2']).code).toBe(2);
+  });
+
   it('never creates a missing store directory on lookup', () => {
     const missing = join(dir, 'nope');
     const r = wisdom(['lookup', 'anything'], { WISDOM_DIR: missing });
@@ -122,6 +136,21 @@ describe('the example store (examples/store)', () => {
 
   it('returns nothing for an unrelated situation', () => {
     expect(ex(['lookup', 'quantum chromodynamics', '--no-log']).out.trim()).toBe('no matching entry');
+  });
+
+  it('demonstrates the typed links: an opposite pair, a promotes and a dissent', () => {
+    const g = JSON.parse(ex(['graph', '--json']).out);
+    expect(g.edges).toEqual(expect.arrayContaining([
+      { from: 'w-full-suite-first', to: 'w-narrow-test-first', type: 'opposes' },
+      { from: 'w-narrow-test-first', to: 'w-full-suite-first', type: 'opposes' },
+      { from: 'p-narrow-vs-full-before-commit', to: 'w-narrow-test-first', type: 'decides', role: 'winner' },
+      { from: 'p-narrow-vs-full-before-commit', to: 'w-full-suite-first', type: 'decides', role: 'loser' },
+      { from: 'p-narrow-vs-full-before-commit', to: 'p-narrow-vs-full-before-commit#dissent-1', type: 'dissent' },
+    ]));
+    expect(g.nodes.find((n: { id: string }) => n.id === 'w-prefer-reversible-steps').promotes).toBe('recoverability');
+    const around = ex(['graph', '--around', 'w-narrow-test-first']);
+    expect(around.code).toBe(0);
+    expect(around.out).toContain('<-->|opposes|');
   });
 
   it('is synthetic: it holds 7 entries and 1 precedent, and no log file', () => {

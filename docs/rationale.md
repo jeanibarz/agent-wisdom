@@ -35,17 +35,17 @@ GraphRAG builds a graph from documents with a model and answers questions by wal
 
 They are complementary. A notebook lesson that keeps earning votes across several tasks is a good *source* for a wisdom entry.
 
-## Why not a knowledge graph yet
+## Why links are ids in frontmatter, not a graph database
 
-A graph of typed links (this entry supersedes that one; this precedent narrows a ruling on that cue) is plausible and is on the [roadmap](requirements.md#roadmap-not-yet-requirements). It is not built, for three reasons:
+Entries do link to each other, and those links carry judgment: this entry supersedes that one; this precedent ruled between two opposites, and someone dissented; this precedent narrows an earlier tied ruling by a sharper cue (a court *distinguishing* a case); this value promotes recoverability (borrowed from value-based argumentation). Since 0.2 these are typed fields, checked by `wisdom validate` and drawn by `wisdom graph` ([requirements 4.10 and 4.11](requirements.md#410-typed-links)). They are not a graph database or an ontology tool, for three reasons:
 
-1. **The links that exist are few.** Today the only cross-references are `opposite.entry`, a precedent's `winner` and `loser`, and sources. A reader can follow them with `wisdom show`.
-2. **A database would break the principle that files are the truth** ([DP-2](requirements.md#dp-2)). If a graph is built, it is built in memory from the files, with inverse links derived and never stored.
-3. **Nobody has measured a miss that a graph would fix.**
+1. **Files are the truth** ([DP-2](requirements.md#dp-2)). A link is an id written in the file it starts from, so it is reviewed and diffed with the entry. The inverse ("superseded by") is derived when the graph is built and never stored, so the two sides can never drift apart.
+2. **The scale does not need one.** A curated store is 50 to 1,000 entries. Reading every file and building the graph in memory stays well under a second at that size ([NFR-PERF-001](requirements.md#nfr-perf-001)), so an index would be machinery that can go stale and must be rebuilt, for no gain.
+3. **None of the tools fits.** A survey of graph databases and ontology tools found none that fits a deterministic, local store of 50 to 1,000 entries. An ontology language would also add a second schema to keep in sync with the entry format.
 
-### When that would change
+### When a derived index would be worth it
 
-Revisit a derived index (SQLite, say) or a graph view when any of these is true:
+Revisit a derived index (SQLite, say), built from the files and safe to delete, when any of these is true:
 
 - the store grows past about **5,000 entries**, where reading every file per call stops being instant;
 - routine questions need **4 or more hops** (entry, opposite, precedent, a precedent that narrows it, ...) that a person can no longer follow by hand;
@@ -59,7 +59,7 @@ The sibling project has none, deliberately: its entries are one line and nothing
 
 ## Why the store is read-only to agents
 
-An agent that can edit its own advice can launder a one-off mistake into a standing rule. In 0.1 only people write entries, and `lookup` is the only thing an agent can do with them. A write path with an approval record and a pinned fingerprint of the core layer is planned ([roadmap](requirements.md#roadmap-not-yet-requirements)); until it exists, the answer to "should the agent add this entry?" is "report it and let a person decide".
+An agent that can edit its own advice can launder a one-off mistake into a standing rule. Until the write path exists, only people write entries, and `lookup` is the only thing an agent can do with them. A write path with an approval record and a pinned fingerprint of the core layer is planned ([roadmap](requirements.md#roadmap-not-yet-requirements)); until it exists, the answer to "should the agent add this entry?" is "report it and let a person decide".
 
 ## Why "no match" is valid, and why at most three
 

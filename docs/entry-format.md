@@ -1,6 +1,6 @@
 # Entry format
 
-The full schema of a store entry. The authoritative checks are [FR-ENTRY-001..006](requirements.md#fr-entry-001) in the requirements; `wisdom validate` enforces them.
+The full schema of a store entry. The authoritative checks are [FR-ENTRY-001..006](requirements.md#fr-entry-001) and, for links, [FR-LINK-001..011](requirements.md#fr-link-001) in the requirements; `wisdom validate` enforces them.
 
 ## Layout
 
@@ -28,6 +28,7 @@ opposite:                        # required, except for kind: core
   text: Run the full suite first #   the competing advice
   cue: shared fixtures changed   #   the observable fact that picks between the two
   entry: w-full-suite-first      #   optional: the id of the entry holding that advice; must exist
+supersedes: [w-run-tests-first]  # optional. ids of older entries this one replaces; each must exist and be retired
 triggers: [commit, review]       # required, non-empty. commit | pr-create | merge | reply | plan | triage | review | any
 tags: [testing, code-review]     # required (may be []). a list of strings; see "Tags" below
 sources:                         # required (may be []). see "Sources" below
@@ -46,7 +47,9 @@ Optional prose body: reasoning, an example, a counter-example.
 | `claim` | Non-blank, at most 300 characters. One sentence. | error |
 | `applies_when`, `fails_when` | Non-blank. An entry without a failure condition is a platitude. | error |
 | `opposite.text`, `opposite.cue` | Required for value and technique; optional for core. | error |
-| `opposite.entry` | A string id of an existing entry. | error |
+| `opposite.entry` | A string id of an existing entry, not the entry itself. If the entry it names names a third entry as *its* opposite, the pair disagrees. | error; a disagreeing pair: warning |
+| `supersedes` | Optional. A list of ids of existing core, value or technique entries, never the entry itself, never forming a cycle. Every entry it names must have `status: retired`; if not, the error is on the old entry, so `lookup` skips it and keeps serving the new one. | error |
+| `promotes` | Optional, **value entries only**. A non-blank string: the name of the value the entry serves (`recoverability`). A label, not an id. | error |
 | `triggers` | Non-empty list from the allowed set. `any` matches every `--point`. | error |
 | `tags` | A list of strings. | error; a tag that can never match: warning |
 | `sources` | A list of source objects. | error |
@@ -77,6 +80,20 @@ Where the entry came from. Each source is an object:
 
 For an `active` technique or value, `validate` **warns** when the entry has fewer than 3 effective sources, and separately when its sources come from fewer than 2 distinct tasks. `--strict` turns both into errors. Before counting, a source repeated with the same (`kind`, `ref`, `task`) counts once. All `wisdom-kb` sources together count as one source and add at most one task, because they are summaries derived from other sources. Candidate, retired and core entries are never warned.
 
+### A value that names what it serves
+
+```yaml
+---
+id: w-prefer-reversible-steps
+kind: value
+claim: Prefer a small step that can be undone over a large step that cannot
+# ... the usual fields ...
+promotes: recoverability         # optional, value entries only: the value this preference serves
+---
+```
+
+Two values that promote different things (`recoverability`, `delivery-speed`) are the usual source of a conflict worth a precedent.
+
 ## Precedents
 
 A precedent records how a conflict between two entries was settled.
@@ -89,6 +106,11 @@ ruling: win                          # required. win | draw | open
 winner: w-narrow-test-first          # required when ruling is win; must be an existing entry id
 loser: w-full-suite-first            # required when ruling is win; must be an existing entry id
 cue: no shared fixture, build configuration or public interface changed   # required
+distinguishes: p-some-earlier-draw   # optional. the id of a draw or open precedent this one narrows by its cue
+dissent:                             # optional. recorded disagreements with this ruling
+  - by: example-reviewer-2           #   required: a role or reviewer label, never a person's name
+    claim: run the full suite whenever it takes under five minutes   #   required
+    ref: example-ruling-3            #   optional: where the argument is written down
 created: 2026-01-10                  # required
 sources:                             # required (may be [])
   - { kind: lesson, ref: example-ruling-1, task: example-task-1 }
@@ -96,11 +118,31 @@ sources:                             # required (may be [])
 Optional prose body.
 ```
 
-`lookup` does not return precedents in 0.1; `list` and `show` do, and an agent can read the precedent named by an entry's opposite. A `draw` ruling means neither entry wins on the stated cue; `open` means the question is unsettled.
+`lookup` does not return precedents; `list`, `show` and `graph` do, and an agent can read the precedent named by an entry's opposite. A `draw` ruling means neither entry wins on the stated cue; `open` means the question is unsettled.
+
+| Field | Rule | `validate` says |
+|---|---|---|
+| `winner`, `loser` | Existing entry ids, and not the same one. | error |
+| `distinguishes` | Optional. The id of an existing precedent, not this one, whose ruling is `draw` or `open` (a `win` is settled and is not narrowed). No cycles. | error |
+| `dissent` | Optional. A list of `{ by, claim, ref? }`, `by` and `claim` non-blank strings, `ref` a non-blank string when present. | error |
+
+`supersedes` and `promotes` are errors on a precedent, and `distinguishes` and `dissent` are errors on an entry: a link written where it means nothing is never silently ignored.
+
+## Links and the graph
+
+The links between files are ids stored in the file they start from: `opposite.entry`, `winner` and `loser`, `supersedes` and `distinguishes`. A link is never stored twice: "superseded by" or "distinguished by" is what `wisdom graph` finds by walking a link backwards. `wisdom graph` builds the whole picture in memory from the files on each call:
+
+```sh
+wisdom graph                                   # Mermaid flowchart of the store
+wisdom graph --around w-narrow-test-first      # only what is one link away, in either direction
+wisdom graph --around p-narrow-vs-full-before-commit --hops 2 --json
+```
+
+Edges are `opposes`, `decides` (role `winner` or `loser`), `supersedes`, `distinguishes` and `dissent`. A dissent is drawn as a leaf of its precedent, with the id `<precedent id>#dissent-<n>`. The full contract is [FR-GRAPH-001..006](requirements.md#fr-graph-001).
 
 ## A complete small store
 
-See [`examples/store`](../examples/store): one core entry, one value, five techniques (two of them each other's opposite) and one precedent, all passing `wisdom validate --strict`.
+See [`examples/store`](../examples/store): one core entry, one value (with `promotes`), five techniques (two of them each other's opposite) and one precedent (with a `dissent`), all passing `wisdom validate --strict`.
 
 ## What `lookup` reads
 
