@@ -12,7 +12,13 @@ versions are listed plainly.
 ### Fixed
 
 - **A log is never written through a symlink on a platform without `O_NOFOLLOW` (Windows)** ([FR-APPLY-002](docs/requirements.md#fr-apply-002), [FR-LOG-003](docs/requirements.md#fr-log-003)). There, the open follows a symlink, so a `lookups.jsonl` that was a symlink to a core entry would have had the lookup line appended to that entry. Now the path is checked before the open, and after the open the path must still name the opened file. On every platform, a new log is created only with `O_CREAT | O_EXCL`, which never follows a link, so not even a dangling symlink planted between the check and the open gets its target created. Linux and macOS already refused an existing symlink, through `O_NOFOLLOW`.
-- **`apply` rolls a failed write back through the open approval log** ([FR-APPLY-006](docs/requirements.md#fr-apply-006)). It takes the log's size from, and truncates through, the descriptor it appended through, instead of by path, so the rollback can only touch the file that got the line. Where that handle cannot be truncated (Windows opens append-only files without write-data access), it truncates by path, and only while the path still names the same file.
+- **`apply` rolls a failed write back through the open approval log** ([FR-APPLY-006](docs/requirements.md#fr-apply-006)). It takes the log's size from, and truncates through, the descriptor it appended through, instead of by path, so the rollback can only touch the file that got the line. Where that handle cannot be truncated (Windows opens append-only files without write-data access), it truncated by path, and only while the path still named the same file; the next entry replaces that.
+
+- **`apply` no longer truncates the approval log by path, on any platform** ([FR-APPLY-006](docs/requirements.md#fr-apply-006)). Where the append handle cannot be truncated (Windows), the rollback used to check that the path still named the log and then truncate by path, which left a small race window between the check and the call. Now `apply` also opens a second descriptor on the log, for writing without `O_APPEND`, under the same symlink, hard-link and same-file checks (it must be the file the first descriptor opened, or the apply is refused with nothing written), and the rollback truncates through it. One code path on every platform. The removal of a log that the failed apply itself created is still by path, and only while the path still names it: no platform can unlink through a descriptor.
+
+### Changed
+
+- **CI runs the full suite on Windows** ([NFR-PORT-001](docs/requirements.md#nfr-port-001)): `windows-latest` on Node 22, in `ci.yml` and in the release `verify` job, beside the eight Linux and macOS legs. `npm run build` makes `dist/cli.js` executable with Node instead of `chmod`, so it also builds there.
 
 ## [0.3.0] - 2026-11-29
 

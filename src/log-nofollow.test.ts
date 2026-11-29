@@ -6,14 +6,18 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const hooks = vi.hoisted(() => ({ beforeOpen: null as null | ((path: string) => void) }));
+const hooks = vi.hoisted(() => ({ beforeOpen: null as null | ((path: string) => void), beforeSecondOpen: null as null | ((path: string) => void), opens: 0 }));
 vi.mock('node:fs', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:fs')>();
   const { O_NOFOLLOW: _dropped, ...constants } = real.constants;
   // A hook just before each open, so a test can swap the path between the check and the open.
   const openSync = ((path: string, ...rest: unknown[]) => {
-    const hook = hooks.beforeOpen;
-    if (hook && String(path).endsWith('.jsonl')) { hooks.beforeOpen = null; hook(String(path)); }
+    if (String(path).endsWith('.jsonl')) {
+      // The first open of a log runs `beforeOpen`; the next open of it (the rollback handle) runs `beforeSecondOpen`.
+      const hook = hooks.opens++ === 0 ? hooks.beforeOpen : hooks.beforeSecondOpen;
+      hooks.beforeOpen = null;
+      if (hook) { hooks.beforeSecondOpen = null; hook(String(path)); }
+    }
     return (real.openSync as (...a: unknown[]) => number)(path, ...rest);
   }) as typeof real.openSync;
   return { ...real, constants, openSync };
@@ -23,7 +27,7 @@ import { applyEntry, runWisdomCli } from './wisdom.js';
 import { constants } from 'node:fs';
 
 let dir: string;
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'agent-wisdom-nofollow-')); hooks.beforeOpen = null; });
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'agent-wisdom-nofollow-')); hooks.beforeOpen = null; hooks.beforeSecondOpen = null; hooks.opens = 0; });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 const SRC3 = [{ kind: 'lesson', ref: 'a', task: 't1' }, { kind: 'notebook', ref: 'b', task: 't2' }, { kind: 'correction', ref: 'c', task: 't3' }];
@@ -109,6 +113,16 @@ describe('log appends on a platform without O_NOFOLLOW', () => {
     expect(readFileSync(join(dir, 'lookups.jsonl'), 'utf-8').trim().split('\n')).toHaveLength(1);
     expect(applyEntry(dir, Buffer.from(text(fm({ id: 'w-gamma' }))), APPROVAL)).toMatchObject({ ok: true });
     expect(readFileSync(join(dir, 'approvals.jsonl'), 'utf-8').trim().split('\n')).toHaveLength(1);
+  });
+
+  it('refuses an apply whose log is swapped for a symlink between the append handle and the rollback handle', () => {
+    seed();
+    writeFileSync(join(dir, 'approvals.jsonl'), '');
+    const core = readFileSync(join(dir, 'core', 'w-core.md'));
+    hooks.beforeSecondOpen = (path) => { unlinkSync(path); symlinkSync(join('core', 'w-core.md'), path); };
+    expect(applyEntry(dir, Buffer.from(text(fm({ id: 'w-gamma' }))), APPROVAL)).toMatchObject({ ok: false, reason: 'io' });
+    expect(readFileSync(join(dir, 'core', 'w-core.md')).equals(core)).toBe(true);
+    expect(existsSync(join(dir, 'techniques', 'w-gamma.md'))).toBe(false);
   });
 
   it('still refuses an approval log that is a symlink into core/', () => {
