@@ -262,6 +262,16 @@ describe('the core fingerprint pin', () => {
     }
   });
 
+  it('refuses the store when core/ cannot be fingerprinted', () => {
+    put('techniques/w-alpha.md', technique('w-alpha'));
+    writeFileSync(join(dir, 'core'), 'a file where the core layer should be');
+    expect(coreRefusal(dir, WRONG)).toContain('core/ cannot be fingerprinted');
+    const r = run(['lookup', 'commit one module', '--no-log'], { WISDOM_CORE_FINGERPRINT: WRONG });
+    expect(r.out.trim()).toBe('no matching entry');
+    expect(r.err).toContain('core/ cannot be fingerprinted');
+    expect(run(['list'], { WISDOM_CORE_FINGERPRINT: WRONG }).code).toBe(1);
+  });
+
   it('lets --core-fingerprint win over WISDOM_CORE_FINGERPRINT', () => {
     seed();
     expect(run(['list', '--core-fingerprint', fp()], { WISDOM_CORE_FINGERPRINT: WRONG }).code).toBe(0);
@@ -272,7 +282,7 @@ describe('the core fingerprint pin', () => {
   it('changes nothing when the pin is unset or blank', () => {
     seed();
     const plain = ['validate', 'list', 'graph'].map((c) => run([c]));
-    for (const env of [{}, { WISDOM_CORE_FINGERPRINT: '' }, { WISDOM_CORE_FINGERPRINT: '   ' }]) {
+    for (const env of [{}, { WISDOM_CORE_FINGERPRINT: '' }, { WISDOM_CORE_FINGERPRINT: '   ' }] as Record<string, string>[]) {
       expect(['validate', 'list', 'graph'].map((c) => run([c], env))).toEqual(plain);
     }
     expect(coreRefusal(dir, null)).toBeNull();

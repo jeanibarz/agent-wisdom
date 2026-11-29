@@ -9,10 +9,10 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
-  rmdirSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync, writeSync,
+  realpathSync, rmdirSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { parseDocument } from 'yaml';
 
 export const LAYERS = ['core', 'values', 'techniques', 'precedents'] as const;
@@ -885,7 +885,7 @@ const KIND_LAYER: Record<string, Layer> = { value: 'values', technique: 'techniq
 
 export type ApplyRefusal = {
   ok: false;
-  /** `core`, `invalid-entry`, `invalid-approval`, `core-fingerprint`, `no-store`, `locked` or `io`. */
+  /** `core`, `invalid-entry`, `invalid-approval`, `core-fingerprint`, `no-store`, `outside-store`, `locked`, `input` or `io`. */
   reason: string;
   errors: string[];
 };
@@ -910,6 +910,32 @@ export interface ApplyOptions {
   pin?: string | null;
   now?: () => Date;
   lock?: LockTiming;
+}
+
+/** Whether `child` is `parent` or lies inside it (both already real paths). */
+function within(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/**
+ * Refuses a layer directory that does not resolve to a place of its own inside
+ * the store: one that resolves to core/ or into it (reason `core`), or outside
+ * the store (reason `outside-store`). A missing layer is fine: apply creates it
+ * as a real directory.
+ */
+function placement(dir: string, layer: Layer): ApplyRefusal | null {
+  let realLayer: string;
+  try { realLayer = realpathSync(join(dir, layer)); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return refuse('io', `cannot resolve ${layer}/: ${(e as Error).message}`);
+  }
+  const realStore = realpathSync(dir);
+  let realCore = join(realStore, 'core');
+  try { realCore = realpathSync(join(dir, 'core')); } catch { /* no core/ yet */ }
+  if (within(realCore, realLayer)) return refuse('core', `${layer}/ resolves to ${realLayer}, inside core/; apply never writes core`);
+  if (!within(realStore, realLayer) || realLayer === realStore) return refuse('outside-store', `${layer}/ resolves to ${realLayer}, which is not a directory of its own inside the store`);
+  return null;
 }
 
 const sha256 = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
@@ -1000,6 +1026,10 @@ export function applyEntry(dir: string, entry: Buffer, approval: unknown, opts: 
       const added = after.issues.filter((i) => i.file === file || !had.has(key(i)));
       if (added.length) return refuse('invalid-entry', ...added.map((i) => `${i.level}: ${i.file}: ${i.message}`));
 
+      // The layer directory must really be the layer: a techniques/ or values/ that is a symlink into
+      // core/ would land the entry in core, and one that points elsewhere would write outside the store.
+      const placed = placement(dir, layer);
+      if (placed) return placed;
       const target = join(dir, file);
       let previous: Buffer | null = null;
       try { previous = readFileSync(target); } catch (e) {

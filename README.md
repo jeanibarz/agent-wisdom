@@ -2,7 +2,7 @@
 
 **Conditional wisdom for AI agents: advice that says when it applies, when it fails, and what the opposite advice is.**
 
-`agent-wisdom` is a small read-only command, `wisdom`, over a folder of Markdown files. Each file is one *entry*: a claim, the situation where it holds, the situation where it fails, and the opposite advice with the observable cue that chooses between the two. An agent about to commit, open a pull request or merge runs `wisdom lookup "<situation>"` and gets back at most three entries, or none. The match is plain keywords: no model, no embeddings, no network, the same answer every time. It has one runtime dependency, `yaml`.
+`agent-wisdom` is a small command, `wisdom`, over a folder of Markdown files. Each file is one *entry*: a claim, the situation where it holds, the situation where it fails, and the opposite advice with the observable cue that chooses between the two. An agent about to commit, open a pull request or merge runs `wisdom lookup "<situation>"` and gets back at most three entries, or none. The match is plain keywords: no model, no embeddings, no network, the same answer every time. It has one runtime dependency, `yaml`.
 
 ## Why it exists
 
@@ -40,6 +40,16 @@ wisdom lookup "quantum chromodynamics" --no-log
 ```
 
 Read the first result the way an agent should: does `applies` describe my situation? Does `fails` describe it instead? If the `cue` holds, follow the opposite. Then start your own store: create `~/.agent-wisdom/techniques/w-my-first.md` (see below) and run `wisdom validate`.
+
+## Changing the store: one audited write path
+
+Reading never changes an entry. The one command that writes is `wisdom apply`: it takes a complete entry file and an approval record (who approved it, how, when, on what evidence), validates the store as it would be after the write, writes the file atomically under a lock, appends the record to `approvals.jsonl`, and commits both when the store is a git repository. It never writes `core/`: the core changes only by hand. To detect a hand edit, pin the core's fingerprint:
+
+```sh
+export WISDOM_CORE_FINGERPRINT=$(wisdom fingerprint)   # pin today's core
+wisdom apply my-entry.md --approval approval.json      # writes techniques/ or values/, logs the approval
+# after any change to core/, every command refuses the store until the pin is updated
+```
 
 ## The entry format
 
@@ -82,8 +92,10 @@ Entries can link to each other by id: `opposite.entry`, `supersedes` (this entry
 | `wisdom show <id> [--json]` | One entry in full. Exit 1 on an unknown id. |
 | `wisdom lookup "<situation>" [--point P] [--limit N] [--role R] [--task T] [--repo R] [--json] [--no-log]` | Keyword match over active entries and all core entries, less any entry a served entry `supersedes`. At most 3 results, possibly none. Skips entries that fail validation and says so on stderr. |
 | `wisdom graph [--around <id>] [--hops N] [--format mermaid\|json] [--json]` | The links between entries and precedents (opposes, decides, supersedes, distinguishes, dissent) as a Mermaid flowchart or JSON, built in memory from the files. `--around` keeps what is within N links (default 1, at most 3). Exit 1 on an unknown id. |
+| `wisdom fingerprint [--layer L] [--json]` | The sha256 of a layer (default `core`), the same on every OS. Pin it as `WISDOM_CORE_FINGERPRINT` (or `--core-fingerprint`): a store whose core differs is refused, `lookup` returns nothing (exit 0) and the other commands exit 1. |
+| `wisdom apply <entry-file> --approval <approval.json> [--json]` | The only write: one value or technique entry, new or replacing the same id, with its approval record. Refused (exit 1, nothing changed) for a core entry, an invalid result, an invalid approval or a refused store. There is no delete: retire an entry by applying it with `status: retired`. |
 
-The store is `$WISDOM_DIR`, else `~/.agent-wisdom`. `lookup` appends one line to `<store>/lookups.jsonl` (task from `--task` or `$WISDOM_TASK`, repo from `--repo` or `$WISDOM_REPO`); it fails open and `--no-log` turns it off. Nothing else is ever written. Exit codes: `0` success (including no match and an empty graph), `1` a validation error or unknown id, `2` a usage error.
+The store is `$WISDOM_DIR`, else `~/.agent-wisdom`. `lookup` appends one line to `<store>/lookups.jsonl` (task from `--task` or `$WISDOM_TASK`, repo from `--repo` or `$WISDOM_REPO`); it fails open and `--no-log` turns it off. Apart from that log, only `wisdom apply` writes: the entry file and one line of `<store>/approvals.jsonl`. Exit codes: `0` success (including no match, an empty graph, and a lookup on a refused store), `1` a validation error, an unknown id, a refused store or a refused apply, `2` a usage error.
 
 ## How this differs from agent-notebook
 

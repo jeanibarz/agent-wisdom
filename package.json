@@ -1,7 +1,7 @@
 {
   "name": "agent-wisdom",
-  "version": "0.2.0",
-  "description": "A read-only, deterministic store of conditional wisdom for AI agents: entries that say when they apply, when they fail, and what the opposite advice is. One dependency (yaml), no embeddings, no network.",
+  "version": "0.3.0",
+  "description": "A deterministic store of conditional wisdom for AI agents: entries that say when they apply, when they fail, and what the opposite advice is. Reads change nothing; one audited write path with approval records and a locked, fingerprinted core. One dependency (yaml), no embeddings, no network.",
   "license": "MIT",
   "author": "Jean Ibarz",
   "homepage": "https://github.com/jeanibarz/agent-wisdom",

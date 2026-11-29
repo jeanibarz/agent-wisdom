@@ -48,16 +48,37 @@ Show a before/after for any rewrite so the user sees why.
 - **status:** `candidate` until the sources are in, then `active`. Never delete an entry that stopped being true: set `retired`.
 - **dates:** today, ISO `YYYY-MM-DD`, for `created` and `updated`.
 
-## 5. Write and validate
+## 5. Write the file, get an approval, apply it
 
-1. Write `<store>/<layer>/<id>.md` (store: `$WISDOM_DIR`, else `~/.agent-wisdom`). Show the user the file before saving if they have not seen the final wording.
-2. Run `wisdom validate --strict`. Fix every error and warning, and report anything you chose not to fix (for example a `candidate` is quiet, but an `active` entry with two sources warns: say so rather than hiding it with a weaker status).
-3. Run a lookup that should find it: `wisdom lookup "<the situation in plain words>" --point <trigger> --no-log`. If it does not appear, the `applies_when` words and tags do not match how people describe the situation: adjust them. Also try one that should not match.
-4. If the user has a store under git, suggest a commit with the id in the message.
+Never write into the store directly (store: `$WISDOM_DIR`, else `~/.agent-wisdom`). The store changes only through `wisdom apply`, which validates and logs every write.
+
+1. **Write the entry outside the store**, for example `./w-<slug>.md`: the complete file, frontmatter and body. Show the user the file if they have not seen the final wording.
+2. **Get an approval record.** `apply` needs one, and you never write one to approve your own entry. Ask the user who approves (they can approve it themselves as the operator), or use the record a review panel or a rule produced. Write it as `./approval.json`:
+
+   ```json
+   {
+     "approved_by": "operator",
+     "method": "operator",
+     "at": "2026-03-01T10:00:00Z",
+     "evidence": ["the review comment or note where the case for this entry is written down"]
+   }
+   ```
+
+   - `approved_by`: a role or reviewer label, never a person's name.
+   - `method`: `panel` (a review panel), `operator` (the store's owner) or `rule` (a deterministic rule).
+   - `at`: an ISO date-time with a time and a zone.
+   - `evidence`: at least one pointer a reader can follow.
+   - **A value entry also needs `"probes": { "passed": true, "ref": "<where the probe run is recorded>" }`**: the value probes ran and passed. Without it `apply` refuses.
+   - Optional: `"dissent": [{ "by": "<role>", "claim": "<the disagreement>", "ref": "<where>" }]` records a reviewer who disagreed.
+   - No other key is allowed; a misspelt key is refused.
+3. **Apply it:** `wisdom apply ./w-<slug>.md --approval ./approval.json`. The layer comes from `kind`. `apply` validates the whole store as it would be after the write, with `--strict` rules, and refuses (exit 1, nothing changed) when anything is wrong; fix what it lists and apply again. Report anything you chose not to fix rather than hiding it with a weaker status: a `candidate` is quiet, but an `active` entry with two sources is refused. When the store is a git repository, `apply` commits the entry and the approval log itself (`wisdom apply <id>`).
+4. **Never for core.** `apply` refuses `kind: core`. A core entry is written by the store's owner by hand, who then updates the pinned fingerprint (`wisdom fingerprint`).
+5. **Check it is found:** `wisdom lookup "<the situation in plain words>" --point <trigger> --no-log`. If it does not appear, the `applies_when` words and tags do not match how people describe the situation: change them and apply again (with an approval of the change). Also try one that should not match.
+6. **To retire or replace an entry:** apply the old one again with `status: retired`, then apply the new one with `supersedes: [<old id>]`. There is no delete.
 
 ## Rules
 
 - Never invent sources, tasks or experiences. If the user has fewer than 3 sources, write a `candidate` and say what is missing.
 - Never copy text from a private store into a public repository or the `examples/` folder.
 - One entry per claim. When in doubt, split.
-- Agents do not write to the store on their own in this version; you are acting for a human who approves each entry.
+- Never edit a store file directly, and never write an approval for your own entry: the approval comes from the user, a review panel or a rule, and `wisdom apply` is the only way in.

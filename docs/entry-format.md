@@ -11,6 +11,8 @@ The full schema of a store entry. The authoritative checks are [FR-ENTRY-001..00
   techniques/<id>.md     kind: technique   a testable how-to
   precedents/<id>.md     rulings           "in situation S, A beats B because of cue C"
   lookups.jsonl          written by `wisdom lookup` (append-only, fail-open)
+  approvals.jsonl        written by `wisdom apply`: one line per applied entry (append-only, never skipped)
+  .wisdom.lock/          held by `wisdom apply` while it writes; a stale one is cleaned up by the next apply
 ```
 
 One Markdown file per entry. The file starts with a `---` delimited YAML block, which must be a mapping, and may have a prose body after it. A UTF-8 byte order mark before the first `---` is tolerated. Only `.md` files directly inside a layer directory are read. A layer path that is a file instead of a directory is a `validate` error.
@@ -139,6 +141,62 @@ wisdom graph --around p-narrow-vs-full-before-commit --hops 2 --json
 ```
 
 Edges are `opposes`, `decides` (role `winner` or `loser`), `supersedes`, `distinguishes` and `dissent`. A dissent is drawn as a leaf of its precedent, with the id `<precedent id>#dissent-<n>`. The full contract is [FR-GRAPH-001..006](requirements.md#fr-graph-001).
+
+## Writing an entry: `wisdom apply`
+
+Reading never changes an entry. To add or change a value or technique entry, write the complete file *outside* the store and apply it with an approval record:
+
+```sh
+wisdom apply ./w-read-the-diff.md --approval ./approval.json
+# applied w-read-the-diff: techniques/w-read-the-diff.md (new entry)
+#   sha256 3f0c...
+#   approval recorded in approvals.jsonl
+#   git commit 9a1b...            (when the store is a git repository)
+```
+
+The entry's `kind` picks the layer: `technique` goes to `techniques/`, `value` to `values/`. An existing id is replaced in place; an id in another layer is refused, since there is no move. `apply` validates the store as it would be after the write, with the rules of `validate --strict`, and refuses (exit 1, nothing changed) when the written file has any error or warning, or when another file gets one it did not have. For example, superseding an entry that is still active puts an error on the old file, so retire it first. Problems the store already had elsewhere do not block the apply.
+
+**`apply` never writes the core.** It refuses `kind: core`, an id that belongs to a core entry, a `supersedes` that names a core entry, and a layer directory that resolves into `core/` (a symlink, say). The core is changed by hand, and then the pinned fingerprint is updated.
+
+### The approval record
+
+```json
+{
+  "approved_by": "example-panel",
+  "method": "panel",
+  "at": "2026-03-01T10:00:00Z",
+  "evidence": ["example-review-1", "example-debate-2"],
+  "probes": { "passed": true, "ref": "example-probe-run-4" },
+  "dissent": [{ "by": "example-reviewer-2", "claim": "too broad for small repositories", "ref": "example-note-5" }]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `approved_by` | Required. A non-blank string: a role, panel or reviewer label, never a person's name. |
+| `method` | Required. `panel`, `operator` or `rule`. |
+| `at` | Required. An ISO date-time with a time and a zone (`Z` or `+02:00`). |
+| `evidence` | Required. At least one non-blank string: where the case for the change is written down. |
+| `probes` | Optional. `{ passed, ref? }`. **Required with `passed: true` for a value entry**: the value probes ran and passed. |
+| `dissent` | Optional. A list of `{ by, claim, ref? }`: reviewers who disagreed. |
+
+Any other key is refused, so a typo never passes silently. The record does not name the entry; the approval log ties the two together by the hash of the bytes written.
+
+### The approval log
+
+Each apply that writes appends one line to `<store>/approvals.jsonl`:
+
+```json
+{"ts":"2026-03-04T05:06:07.000Z","id":"w-read-the-diff","layer":"techniques","file":"techniques/w-read-the-diff.md","sha256":"3f0c...","previous_sha256":null,"approval":{"approved_by":"example-panel","method":"panel","at":"2026-03-01T10:00:00Z","evidence":["example-review-1"]}}
+```
+
+`previous_sha256` is the hash of the file it replaced (`null` for a new entry), so the lines for one id form a chain, and an edit made outside `apply` shows as a break in it. The write is atomic: the new file is written beside the target, the line is appended, and only then is the file renamed into place; if any step fails, nothing changes. Concurrent applies wait for each other on `.wisdom.lock`. When the store is a git repository, `apply` commits exactly the entry and `approvals.jsonl` with the message `wisdom apply <id>`; a git error is reported and the write stays.
+
+**Retire or replace, never delete.** To retire an entry, apply it again with `status: retired`. To replace it, retire it, then apply the new entry with `supersedes: [<old id>]`.
+
+## The core fingerprint
+
+`wisdom fingerprint` prints a sha256 of `core/`; `--layer` picks another layer and `--json` lists the files hashed. It hashes exactly the `.md` files the store reads, sorted by name, with a byte order mark removed and CRLF read as LF, so the same core gives the same value on every OS (the exact form is [FR-FP-002](requirements.md#fr-fp-002)). Pin it as `WISDOM_CORE_FINGERPRINT` (or `--core-fingerprint <hex>`), and every command refuses a store whose core differs: `lookup` returns no entry and exits 0, the others exit 1.
 
 ## A complete small store
 

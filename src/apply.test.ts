@@ -3,7 +3,7 @@
 // own throwaway repository with a local identity.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, readlinkSync, symlinkSync, unlinkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -74,7 +74,9 @@ function snapshot(root = dir): Record<string, string> {
     for (const n of readdirSync(join(root, rel))) {
       if (n === '.git') continue;
       const p = rel ? `${rel}/${n}` : n;
-      if (statSync(join(root, p)).isDirectory()) { out[`${p}/`] = ''; walk(p); } else out[p] = readFileSync(join(root, p), 'base64');
+      const st = lstatSync(join(root, p));
+      if (st.isSymbolicLink()) out[`${p}@`] = readlinkSync(join(root, p));
+      else if (st.isDirectory()) { out[`${p}/`] = ''; walk(p); } else out[p] = readFileSync(join(root, p), 'base64');
     }
   };
   walk('');
@@ -194,6 +196,35 @@ describe('wisdom apply: refusals change nothing', () => {
     put('core/w-core.md', text(fm({ id: 'w-core', kind: 'core', claim: 'Never fabricate results', opposite: undefined, sources: [], status: 'retired' })));
     const r = refused(text(fm({ id: 'w-replacement', supersedes: ['w-core'] })), 'core');
     expect(r.err).toContain('supersedes names the core entry w-core');
+  });
+
+  it('refuses a layer directory that is a symlink into core/', () => {
+    seed();
+    rmSync(join(dir, 'techniques'), { recursive: true });
+    symlinkSync('core', join(dir, 'techniques'), 'dir');
+    const r = refused(text(fm({ id: 'w-gamma' })), 'core');
+    expect(r.err).toContain('inside core/');
+    expect(readdirSync(join(dir, 'core'))).toEqual(['w-core.md']);
+    mkdirSync(join(dir, 'core', 'sub'));
+    rmSync(join(dir, 'values'), { recursive: true });
+    symlinkSync(join('core', 'sub'), join(dir, 'values'), 'dir');
+    refused(text(fm({ id: 'w-delta', kind: 'value' })), 'core', VALUE_APPROVAL);
+    expect(readdirSync(join(dir, 'core', 'sub'))).toEqual([]);
+  });
+
+  it('refuses a layer directory that resolves outside the store', () => {
+    seed();
+    const elsewhere = mkdtempSync(join(tmpdir(), 'agent-wisdom-elsewhere-'));
+    try {
+      rmSync(join(dir, 'techniques'), { recursive: true });
+      symlinkSync(elsewhere, join(dir, 'techniques'), 'dir');
+      const r = refused(text(fm({ id: 'w-gamma' })), 'outside-store');
+      expect(r.err).toContain('not a directory of its own inside the store');
+      expect(readdirSync(elsewhere)).toEqual([]);
+      unlinkSync(join(dir, 'techniques'));
+      symlinkSync('.', join(dir, 'techniques'), 'dir');
+      refused(text(fm({ id: 'w-gamma' })), 'outside-store');
+    } finally { rmSync(elsewhere, { recursive: true, force: true }); }
   });
 
   it('refuses an entry that fails validation together with the store', () => {

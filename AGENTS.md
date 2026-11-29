@@ -12,7 +12,7 @@ New here? Start with the [plain-language guide](docs/getting-started.md). The fu
 
 ## 1. What the store is (one paragraph)
 
-A wisdom store is a directory of *conditional entries*: short pieces of general judgment. Each entry gives a **claim**, says when it **applies**, says when it **fails**, and names the **opposite** advice together with the **cue** that tells you which of the two to follow. The `wisdom` command reads the store; it never changes it. `wisdom lookup "<situation>"` does a deterministic keyword match and returns at most 3 entries, or none. The store location is `$WISDOM_DIR`, else `~/.agent-wisdom`.
+A wisdom store is a directory of *conditional entries*: short pieces of general judgment. Each entry gives a **claim**, says when it **applies**, says when it **fails**, and names the **opposite** advice together with the **cue** that tells you which of the two to follow. The reading commands never change it; the one way to write an entry is `wisdom apply`, and it needs an approval record. `wisdom lookup "<situation>"` does a deterministic keyword match and returns at most 3 entries, or none. The store location is `$WISDOM_DIR`, else `~/.agent-wisdom`.
 
 ## 2. When to run `wisdom lookup`
 
@@ -43,7 +43,7 @@ For each entry returned (at most 3):
 
 **Say which entry you applied.** When an entry changes what you do, name its id in your commit message, PR description, plan or reply ("per w-narrow-test-first: ran the module tests before the full suite"). When you set one aside, one clause is enough ("w-full-suite-first did not apply: no shared fixture changed"). Naming the id makes the decision reviewable.
 
-**The store is read-only for you.** Do not create, edit, rename, or delete entry files, and do not append to the lookup log by hand. If you think an entry is wrong or a lesson deserves one, say so in your final report so a human can write it ([§4](#4-how-to-write-a-good-entry-humans-and-curators)).
+**Never edit store files directly.** Do not create, edit, rename or delete anything in the store directory, and do not write to `lookups.jsonl` or `approvals.jsonl` by hand, even when your permission checks would let you. The only way to change an entry is `wisdom apply <entry-file> --approval <approval.json>`: write the complete entry to a file *outside* the store, and apply it with an approval record that a review panel, the operator or a rule produced. Never write an approval for your own change. `apply` never writes `core/`; a core change is the operator's, by hand. If you have no approval, say in your final report what entry is wrong or which lesson deserves one, so it can be reviewed ([§4](#4-how-to-write-a-good-entry-humans-and-curators)). If `wisdom` prints `the store is refused`, the core no longer matches its pinned fingerprint: proceed without the store and report it.
 
 ## 4. How to write a good entry (humans and curators)
 
@@ -67,6 +67,7 @@ Rules of thumb:
 - **Replace, don't rewrite:** when an entry stops being true, write the new one with `supersedes: [<old id>]` and set the old one to `retired`. `validate` insists on both.
 - **Start as `candidate`**, promote to `active` when the sources are in, and set `retired` rather than deleting when it stops being true.
 - **Finish with `wisdom validate --strict`.** Zero errors and zero warnings.
+- **Write it in with `wisdom apply`**, never by copying the file into the store: `wisdom apply my-entry.md --approval approval.json`. The approval says who approved it, how (`panel`, `operator` or `rule`), when, and on what evidence; a value also needs passing value probes. `apply` runs the same strict validation on the store as it would be, and refuses anything that touches `core/` ([entry-format](docs/entry-format.md#writing-an-entry-wisdom-apply)).
 
 The skill `agent-wisdom-write-entry` walks through this interactively. The full schema is in [docs/entry-format.md](docs/entry-format.md).
 
@@ -78,7 +79,8 @@ LOOK UP     wisdom lookup "<situation in plain words>" --point <trigger>
 READ        applies? -> fails? -> cue picks the entry or its opposite
 EMPTY       "no matching entry" = proceed without it; never invent one
 SAY         name the entry id you applied (or set aside) in the commit / PR / plan / reply
-WRITE       you don't: the store is read-only for agents; report a missing lesson instead
+WRITE       never edit the store; only `wisdom apply <entry> --approval <record>`, never core, never self-approved
+REFUSED     "the store is refused" = core/ changed; proceed without it and report it
 LINKS       wisdom graph --around <id>  # what an entry opposes, supersedes, and which precedents rule on it
 CHECK       wisdom validate --strict   # curators: 0 errors, 0 warnings
 ```
@@ -102,6 +104,7 @@ npm run test:fast  # in-process suites only; not the gate
 - The core in `src/` names no harness: no `KOOKR_*` or other product variable (a test enforces it).
 - Keep `docs/requirements.md` and `CHANGELOG.md` in sync with any user-facing change. A requirement cites its proof by test title, and `src/requirements.test.ts` fails if the title no longer exists.
 - **Every PR body is built from [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md)**, `<!-- kookr:check:… -->` markers kept verbatim. Check a box only if it is true of the diff, or strike it with a one-line reason (`- [ ] ~~<marker> row~~ — reason`). Write the body to a file and pass `gh pr create --body-file` — inline `--body` skips the template.
+- Never run `wisdom apply` against `examples/store/` or a real store while developing: use a temp store (`WISDOM_DIR=$(mktemp -d)`), as the tests do. The `apply` git tests create their own repository with a local identity, so they pass on a CI runner that has none.
 - `examples/store/` is synthetic. Keep it synthetic: generic software-engineering advice, neutral values, and `validate --strict` clean (a test enforces it). Never copy a real store into this repository.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contributor workflow.
